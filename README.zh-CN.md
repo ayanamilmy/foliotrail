@@ -8,13 +8,13 @@
 
 *拒绝 Electron，拒绝 WebView，主线程零磁盘 I/O，兼顾原生质感与极客效率。*
 
-[![CI](https://github.com/ayanamilmy/foliotrait/actions/workflows/ci.yml/badge.svg?branch=v2-rust)](https://github.com/ayanamilmy/foliotrait/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/ayanamilmy/foliotrait?include_prereleases&color=2563EB&label=立即下载)](https://github.com/ayanamilmy/foliotrait/releases)
-[![Platforms](https://img.shields.io/badge/macOS%2014%2B%20%7C%20Windows%2011-原生构建-0F172A?logo=apple)](https://github.com/ayanamilmy/foliotrait/releases)
+[![CI](https://github.com/ayanamilmy/foliotrail/actions/workflows/ci.yml/badge.svg?branch=v2-rust)](https://github.com/ayanamilmy/foliotrail/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/ayanamilmy/foliotrail?include_prereleases&color=2563EB&label=立即下载)](https://github.com/ayanamilmy/foliotrail/releases)
+[![Platforms](https://img.shields.io/badge/macOS%2014%2B%20%7C%20Windows%2011-原生构建-0F172A?logo=apple)](https://github.com/ayanamilmy/foliotrail/releases)
 [![Rust](https://img.shields.io/badge/Rust-1.80%2B-orange?logo=rust)](Cargo.toml)
 [![License](https://img.shields.io/badge/License-MIT-34D399)](LICENSE)
 
-[**English**](README.md) · [**下载最新安装包**](https://github.com/ayanamilmy/foliotrait/releases) · [**验收与差距记录**](ACCEPTANCE.md) · [**设计规范**](DESIGN_SYSTEM.md) · [**功能对标清单**](PARITY_MATRIX.md)
+[**English**](README.md) · [**下载最新安装包**](https://github.com/ayanamilmy/foliotrail/releases) · [**验收与差距记录**](ACCEPTANCE.md) · [**设计规范**](DESIGN_SYSTEM.md) · [**功能对标清单**](PARITY_MATRIX.md)
 
 <br />
 
@@ -88,7 +88,7 @@
 ## 快速上手
 
 ### 方式一：直接下载预编译版本（推荐）
-前往 [**GitHub Releases**](https://github.com/ayanamilmy/foliotrait/releases) 下载对应平台压缩包：
+前往 [**GitHub Releases**](https://github.com/ayanamilmy/foliotrail/releases) 下载对应平台压缩包：
 - **macOS（Apple Silicon，macOS 14+）**：解压 `FolioTrail-macOS-arm64.zip`，将 `FolioTrail.app` 拖入「应用程序」即可使用。
   > 提示：测试版采用本地签名，如首次打开遇到系统未验证提示，在终端执行一次 `xattr -cr /Applications/FolioTrail.app` 即可。
 - **Windows 11（x64）**：解压 `FolioTrail-Windows-x64.zip`（保持三个 `.exe` 在同一目录），直接运行 `FolioTrail.exe`，无需注册替换系统资源管理器。
@@ -99,8 +99,8 @@
 前置依赖：Rust 工具链（`rustup`，1.80+）与 Xcode 命令行工具（`swift` 5.9+）。
 
 ```bash
-git clone https://github.com/ayanamilmy/foliotrait.git
-cd foliotrait
+git clone https://github.com/ayanamilmy/foliotrail.git
+cd foliotrail
 chmod +x app-mac/build-mac.sh
 ./app-mac/build-mac.sh
 open target/FolioTrail.app
@@ -108,8 +108,8 @@ open target/FolioTrail.app
 
 #### Windows 11（MSVC）
 ```powershell
-git clone https://github.com/ayanamilmy/foliotrait.git
-cd foliotrait
+git clone https://github.com/ayanamilmy/foliotrail.git
+cd foliotrail
 cargo build --release -p app-win -p shell-host-win -p elev-worker-win
 .\target\release\app-win.exe "$PWD\crates" "$PWD\tests"
 ```

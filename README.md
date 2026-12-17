@@ -8,13 +8,13 @@
 
 *No Electron. No WebView. Zero UI-thread I/O. Native speed & platform craft.*
 
-[![CI](https://github.com/ayanamilmy/foliotrait/actions/workflows/ci.yml/badge.svg?branch=v2-rust)](https://github.com/ayanamilmy/foliotrait/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/ayanamilmy/foliotrait?include_prereleases&color=2563EB&label=Download)](https://github.com/ayanamilmy/foliotrait/releases)
-[![Platforms](https://img.shields.io/badge/macOS%2014%2B%20%7C%20Windows%2011-native-0F172A?logo=apple)](https://github.com/ayanamilmy/foliotrait/releases)
+[![CI](https://github.com/ayanamilmy/foliotrail/actions/workflows/ci.yml/badge.svg?branch=v2-rust)](https://github.com/ayanamilmy/foliotrail/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/ayanamilmy/foliotrail?include_prereleases&color=2563EB&label=Download)](https://github.com/ayanamilmy/foliotrail/releases)
+[![Platforms](https://img.shields.io/badge/macOS%2014%2B%20%7C%20Windows%2011-native-0F172A?logo=apple)](https://github.com/ayanamilmy/foliotrail/releases)
 [![Rust](https://img.shields.io/badge/Rust-1.80%2B-orange?logo=rust)](Cargo.toml)
 [![License](https://img.shields.io/badge/License-MIT-34D399)](LICENSE)
 
-[**简体中文**](README.zh-CN.md) · [**Download Latest Release**](https://github.com/ayanamilmy/foliotrait/releases) · [**Verified Behavior & Gaps**](ACCEPTANCE.md) · [**Design System**](DESIGN_SYSTEM.md) · [**Parity Matrix**](PARITY_MATRIX.md)
+[**简体中文**](README.zh-CN.md) · [**Download Latest Release**](https://github.com/ayanamilmy/foliotrail/releases) · [**Verified Behavior & Gaps**](ACCEPTANCE.md) · [**Design System**](DESIGN_SYSTEM.md) · [**Parity Matrix**](PARITY_MATRIX.md)
 
 <br />
 
@@ -88,7 +88,7 @@ Modern file managers usually force an unfair trade-off: **native OS managers** (
 ## Quick Start
 
 ### Option 1: Download Prebuilt Binary (Recommended)
-Grab the latest release from [**GitHub Releases**](https://github.com/ayanamilmy/foliotrait/releases):
+Grab the latest release from [**GitHub Releases**](https://github.com/ayanamilmy/foliotrail/releases):
 - **macOS (Apple Silicon, macOS 14+)**: Unzip `FolioTrail-macOS-arm64.zip` and drag `FolioTrail.app` into `/Applications`.
   > Note: Since alpha builds are ad-hoc signed, if macOS Gatekeeper warns on first launch, run `xattr -cr /Applications/FolioTrail.app` once.
 - **Windows 11 (x64)**: Unzip `FolioTrail-Windows-x64.zip` (keep `FolioTrail.exe`, `shell-host-win.exe`, and `elev-worker-win.exe` together) and launch `FolioTrail.exe`.
@@ -99,8 +99,8 @@ Grab the latest release from [**GitHub Releases**](https://github.com/ayanamilmy
 Prerequisites: Rust (`rustup`, 1.80+) and Xcode Command Line Tools (`swift` 5.9+).
 
 ```bash
-git clone https://github.com/ayanamilmy/foliotrait.git
-cd foliotrait
+git clone https://github.com/ayanamilmy/foliotrail.git
+cd foliotrail
 chmod +x app-mac/build-mac.sh
 ./app-mac/build-mac.sh
 open target/FolioTrail.app
@@ -108,8 +108,8 @@ open target/FolioTrail.app
 
 #### Windows 11 (MSVC)
 ```powershell
-git clone https://github.com/ayanamilmy/foliotrait.git
-cd foliotrait
+git clone https://github.com/ayanamilmy/foliotrail.git
+cd foliotrail
 cargo build --release -p app-win -p shell-host-win -p elev-worker-win
 .\target\release\app-win.exe "$PWD\crates" "$PWD\tests"
 ```
