@@ -785,8 +785,11 @@ mod win_main {
                         let tx = self.action_tx.clone();
                         let hwnd_raw = self.hwnd.0 as isize;
                         self.runtime.spawn(async move {
-                            match core_ops::create_unique_folder(parent, "New Folder".to_owned())
-                                .await
+                            match core_ops::create_unique_folder(
+                                parent.clone(),
+                                "New Folder".to_owned(),
+                            )
+                            .await
                             {
                                 Ok(created) => {
                                     let name = created.file_name().to_owned();
@@ -798,6 +801,27 @@ mod win_main {
                                         level: ToastLevel::Success,
                                         text: format!("Created folder \"{name}\""),
                                     });
+                                }
+                                Err(core_ops::OpsError::Os {
+                                    code: 5 | 0x80070005,
+                                    ..
+                                }) => {
+                                    let result = tokio::task::spawn_blocking(move || {
+                                        os_win::elevation::request(
+                                            &parent.to_platform_display(true),
+                                        )
+                                    })
+                                    .await;
+                                    let (level, text) = match result {
+                                        Ok(Ok(())) => (
+                                            ToastLevel::Success,
+                                            "Created New Folder as administrator".to_owned(),
+                                        ),
+                                        Ok(Err(e)) => (ToastLevel::Error, e.to_string()),
+                                        Err(e) => (ToastLevel::Error, e.to_string()),
+                                    };
+                                    let _ = tx.send(Action::Refresh(pane));
+                                    let _ = tx.send(Action::ShowToast { level, text });
                                 }
                                 Err(err) => {
                                     let _ = tx.send(Action::ShowToast {

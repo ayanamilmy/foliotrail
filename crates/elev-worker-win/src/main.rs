@@ -1,17 +1,10 @@
-//! On-demand UAC elevated file-operations worker executable.
-
-use tracing::info;
-
-fn main() {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .init();
-
-    info!(
-        component = "elev-worker-win",
-        "FolioTrail elevated worker ready (IPC protocol pending Phase 1.2)"
-    );
+#![cfg_attr(windows, windows_subsystem = "windows")]
+fn main() -> std::process::ExitCode {
+    #[cfg(windows)]
+    if let [flag, path] = std::env::args().skip(1).collect::<Vec<_>>().as_slice() {
+        if flag == "--mkdir" && os_win::elevation::create_confirmed(path).is_ok() {
+            return std::process::ExitCode::SUCCESS;
+        }
+    }
+    std::process::ExitCode::FAILURE
 }

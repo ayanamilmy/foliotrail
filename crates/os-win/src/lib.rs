@@ -9,6 +9,8 @@
 #[cfg(windows)]
 pub mod drop_files;
 #[cfg(windows)]
+pub mod elevation;
+#[cfg(windows)]
 pub mod guarded;
 pub mod ipc;
 pub mod path;
