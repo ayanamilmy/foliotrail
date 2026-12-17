@@ -982,6 +982,15 @@ mod win_main {
             }
         }
 
+        fn target_pane(&self, x: f32, y: f32) -> Option<PaneId> {
+            let (w, h) = self.current_viewport_dips();
+            let layout = compute_window_layout(w, h, &self.state.view_model());
+            std::iter::once(layout.left_pane)
+                .chain(layout.right_pane)
+                .find(|p| p.list_viewport.contains(x, y))
+                .map(|p| p.pane)
+        }
+
         fn dip_from_px(&self, x_px: f32, y_px: f32) -> (f32, f32) {
             let dpi = self.renderer.as_ref().map_or(96.0, D2DRenderer::dpi);
             let scale = (dpi / 96.0).max(1.0);
@@ -1270,6 +1279,7 @@ mod win_main {
         match msg {
             WM_CREATE => {
                 ctrl.hwnd = hwnd;
+                os_win::drop_files::enable(hwnd);
                 let mut rc = RECT::default();
                 let _ = GetClientRect(hwnd, &mut rc);
                 let dpi = GetDpiForWindow(hwnd).max(96) as f32;
@@ -1463,6 +1473,7 @@ mod win_main {
 
             WM_MOUSELEAVE => {
                 ctrl.tracking_mouse = false;
+                ctrl.dispatch_action(Action::PointerUp);
                 if ctrl.hover.take().is_some() {
                     let _ = InvalidateRect(hwnd, None, false);
                 }
@@ -1678,7 +1689,29 @@ mod win_main {
                 LRESULT(0)
             }
 
+            windows::Win32::UI::WindowsAndMessaging::WM_DROPFILES => {
+                if let Some((point, paths)) = os_win::drop_files::receive(wparam) {
+                    let (x, y) = ctrl.dip_from_px(point.x as f32, point.y as f32);
+                    if let Some(pane) = ctrl.target_pane(x, y) {
+                        if let Some(destination) =
+                            ctrl.state.pane(pane).active().map(|t| t.path.clone())
+                        {
+                            ctrl.dispatch_action(Action::ImportFiles {
+                                pane,
+                                destination,
+                                paths,
+                            });
+                        }
+                    }
+                }
+                LRESULT(0)
+            }
             WM_LBUTTONUP => {
+                let (x, y) = mouse_coords(lparam);
+                let (x, y) = ctrl.dip_from_px(x, y);
+                if let Some(pane) = ctrl.target_pane(x, y) {
+                    ctrl.dispatch_action(Action::DropOnPane(pane));
+                }
                 ctrl.dragging_sidebar = false;
                 ctrl.dragging_scrollbar = None;
                 ctrl.dispatch_action(Action::PointerUp);
@@ -1872,7 +1905,31 @@ mod win_main {
                 } else if ctrl_key && vk == u16::from(b'X') {
                     ctrl.dispatch_action(Action::CutSelection(pane));
                 } else if ctrl_key && vk == u16::from(b'V') {
-                    ctrl.dispatch_action(Action::PasteIntoPane(pane));
+                    if shift_key || ctrl.state.clipboard.is_none() {
+                        if let Some(destination) =
+                            ctrl.state.pane(pane).active().map(|t| t.path.clone())
+                        {
+                            let tx = ctrl.action_tx.clone();
+                            let raw = hwnd.0 as isize;
+                            ctrl.runtime.spawn_blocking(move || {
+                                let action = match os_win::drop_files::clipboard_files() {
+                                    Some(paths) => Action::ImportFiles {
+                                        pane,
+                                        destination,
+                                        paths,
+                                    },
+                                    None => Action::ShowToast {
+                                        level: ToastLevel::Error,
+                                        text: "No supported files in system clipboard".into(),
+                                    },
+                                };
+                                let _ = tx.send(action);
+                                wake_ui(raw);
+                            });
+                        }
+                    } else {
+                        ctrl.dispatch_action(Action::PasteIntoPane(pane));
+                    }
                 } else if ctrl_key && vk == u16::from(b'Z') {
                     ctrl.dispatch_action(Action::RequestUndo);
                 } else if ctrl_key && vk == u16::from(b'Y') {

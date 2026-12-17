@@ -152,6 +152,7 @@ pub enum DragState {
     Active {
         source_pane: PaneId,
         entry_indices: Vec<u32>,
+        paths: Vec<VfsPath>,
         current_x: f32,
         current_y: f32,
     },
@@ -526,6 +527,12 @@ pub enum Action {
         y: f32,
     },
     PointerUp,
+    DropOnPane(PaneId),
+    ImportFiles {
+        pane: PaneId,
+        destination: VfsPath,
+        paths: Vec<VfsPath>,
+    },
     StartInlineRename(PaneId),
     UpdateRenameText {
         text: String,
@@ -1481,6 +1488,7 @@ impl AppState {
                             self.drag = DragState::Active {
                                 source_pane,
                                 entry_indices: indices,
+                                paths: paths.clone(),
                                 current_x: x,
                                 current_y: y,
                             };
@@ -1500,6 +1508,44 @@ impl AppState {
                 }
             },
 
+            Action::DropOnPane(pane) => {
+                if let DragState::Active {
+                    source_pane, paths, ..
+                } = std::mem::replace(&mut self.drag, DragState::Idle)
+                {
+                    if pane != source_pane {
+                        if let Some(tab) = self.pane(pane).active() {
+                            effects.extend(self.dispatch(Action::ImportFiles {
+                                pane,
+                                destination: tab.path.clone(),
+                                paths,
+                            }));
+                        }
+                    }
+                    effects.push(Effect::InvalidateUi);
+                }
+            }
+            Action::ImportFiles {
+                pane,
+                destination,
+                paths,
+            } => {
+                if !paths.is_empty()
+                    && !destination.is_virtual()
+                    && self
+                        .pane(pane)
+                        .active()
+                        .is_some_and(|t| t.path == destination)
+                    && paths
+                        .iter()
+                        .all(|p| !p.is_virtual() && p.parent().is_some())
+                {
+                    effects.push(Effect::CopyItems {
+                        sources: paths,
+                        dest_dir: destination,
+                    });
+                }
+            }
             Action::PointerUp => {
                 if !matches!(self.drag, DragState::Idle) {
                     self.drag = DragState::Idle;
@@ -2609,7 +2655,11 @@ mod tests {
             .iter()
             .any(|e| matches!(e, Effect::StartOleDrag { .. })));
 
-        let _ = state.dispatch(Action::PointerUp);
+        let drop = state.dispatch(Action::DropOnPane(PaneId::Right));
+        assert!(drop
+            .iter()
+            .any(|e| matches!(e,Effect::CopyItems{sources,..} if !sources.is_empty())));
+        assert!(state.dispatch(Action::DropOnPane(PaneId::Right)).is_empty());
         assert!(!state.view_model().is_dragging);
     }
 
