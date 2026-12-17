@@ -80,6 +80,7 @@ cargo test -p core-model -p core-state -p ui-tokens -p core-vfs -p core-ops -p c
 * Drop files on the opposite pane to copy. Ctrl+Shift+V imports physical files from the system clipboard as copies. Ctrl+V prefers the internal clipboard. Conflicts keep both versions.
 * Ctrl+Shift+B builds a ZIP. Ctrl+Shift+E extracts a selected ZIP or TAR family archive into a new directory. Expanded content is limited to 64 GiB. Existing files cause an error.
 * Ctrl+Shift+P pauses or resumes the first transfer at a progress checkpoint. Ctrl+Shift+K requests cancellation. Active OS calls, hashing and archive scans may delay cancellation.
+* Ctrl+J reads up to 60 recent journal entries. Each row shows relative time, applied or undone state and up to three paths. Large rows are abbreviated.
 * Shift+Delete requires Ctrl+Shift+Enter while the prompt and selection are current. Esc cancels. Permanent deletion is irreversible. Prefer the system recycle bin.
 * A denied folder creation can request UAC approval for one empty New Folder. Check the destination in the second prompt. Elevated creation has no automatic undo.
 * Optional preview extensions use an absolute FOLIOTRAIL_PREVIEW_WASM path. The module exports preview(i64) returning i64. Only file size is supplied. Imports are denied and execution has a fuel budget.

@@ -404,3 +404,35 @@ fn enrich_sharing_error(path: &VfsPath, context: String, err: windows::core::Err
         message: err.message(),
     }
 }
+
+/// A read-only OS dialog, invoked on a worker after releasing all journal locks.
+pub fn show_history(rows: &[String]) {
+    use windows::{
+        core::w,
+        Win32::UI::WindowsAndMessaging::{MessageBoxW, IDOK, MB_OK, MB_OKCANCEL},
+    };
+    let mut pages = rows.chunks(4).peekable();
+    loop {
+        let mut body = pages
+            .next()
+            .map(|p| p.join("\n\n"))
+            .unwrap_or_else(|| "No recorded operations".to_owned());
+        let more = pages.peek().is_some();
+        if more {
+            body.push_str("\n\nOK for earlier entries. Cancel to close.")
+        }
+        let text = HSTRING::from(body);
+        // SAFETY: synchronous unowned dialog. Both strings live through the call.
+        let answer = unsafe {
+            MessageBoxW(
+                None,
+                PCWSTR(text.as_ptr()),
+                w!("FolioTrail · Recent history"),
+                if more { MB_OKCANCEL } else { MB_OK },
+            )
+        };
+        if !more || answer != IDOK {
+            break;
+        }
+    }
+}

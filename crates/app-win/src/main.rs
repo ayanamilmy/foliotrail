@@ -2202,6 +2202,18 @@ mod win_main {
                     ctrl.dispatch_action(Action::RequestRedo);
                 } else if ctrl_key && vk == u16::from(b'A') {
                     ctrl.dispatch_action(Action::SelectAll(pane));
+                } else if ctrl_key && vk == u16::from(b'J') {
+                    if lparam.0 & (1 << 30) == 0 {
+                        let wal = Arc::clone(&ctrl.wal);
+                        ctrl.runtime.spawn_blocking(move || {
+                            let rows = wal
+                                .lock()
+                                .map_err(|_| "journal locked".to_owned())
+                                .and_then(|journal| journal.recent().map_err(|e| e.to_string()))
+                                .unwrap_or_else(|e| vec![e]);
+                            os_win::ops::show_history(&rows);
+                        });
+                    }
                 } else if ctrl_key && vk == u16::from(b'H') {
                     ctrl.dispatch_action(Action::ToggleShowHidden(pane));
                 } else if vk == VK_DELETE.0 {

@@ -16,6 +16,8 @@ fn failure(e: impl std::fmt::Display) -> OpsError {
 struct Record {
     entry: WalEntry,
     proof: Vec<MoveProof>,
+    #[serde(default)]
+    recorded: Option<std::time::SystemTime>,
 }
 impl Record {
     fn capture(entry: WalEntry) -> Result<Self, OpsError> {
@@ -27,7 +29,11 @@ impl Record {
                 .collect::<Result<_, _>>()?,
             _ => Vec::new(),
         };
-        Ok(Self { entry, proof })
+        Ok(Self {
+            entry,
+            proof,
+            recorded: Some(std::time::SystemTime::now()),
+        })
     }
 }
 
@@ -271,6 +277,65 @@ impl UndoJournal {
             return Err(e);
         }
         Ok(())
+    }
+    /// Reads a bounded snapshot. The caller must release its mutex before presenting it.
+    pub fn recent(&self) -> Result<Vec<String>, OpsError> {
+        let mut history = self.0.lock().map_err(failure)?;
+        history.load()?;
+        let mut rows = Vec::new();
+        if history.gap {
+            rows.push("Undo disabled after a missing record".to_owned())
+        }
+        if history.pending.is_some() {
+            rows.push("Transition in progress".to_owned())
+        }
+        for (index, record) in history.entries.iter().enumerate().rev().take(60) {
+            let state = if index < history.cursor {
+                "Applied"
+            } else {
+                "Undone"
+            };
+            let age = record
+                .recorded
+                .and_then(|t| t.elapsed().ok())
+                .map(|d| {
+                    let s = d.as_secs();
+                    format!(
+                        "{}d {:02}h {:02}m {:02}s ago",
+                        s / 86400,
+                        s / 3600 % 24,
+                        s / 60 % 60,
+                        s % 60
+                    )
+                })
+                .unwrap_or_default();
+            let change = match &record.entry {
+                WalEntry::Rename { from, to } => format!("{from} → {to}"),
+                WalEntry::BatchRename { pairs } | WalEntry::Move { pairs } => pairs
+                    .iter()
+                    .take(3)
+                    .map(|(a, b)| format!("{a} → {b}"))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                WalEntry::CreateDir { path } => path.path().to_string(),
+                WalEntry::Copy { created } => created
+                    .iter()
+                    .take(3)
+                    .map(|item| match &item.source {
+                        Some(src) => format!("{src} → {}", item.path()),
+                        None => item.path().to_string(),
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            };
+            let line = format!("{state}   {age}   {}\n{change}", record.entry.describe());
+            let mut bounded: String = line.chars().take(420).collect();
+            if bounded.len() != line.len() {
+                bounded.push('…')
+            }
+            rows.push(bounded);
+        }
+        Ok(rows)
     }
     pub fn can_undo(&self) -> bool {
         self.peek_undo_description().is_some()

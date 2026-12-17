@@ -176,6 +176,10 @@ async fn durable_copy_replay_and_process_interruption() -> TestResult {
     UndoJournal::open(&log)?.try_record(WalEntry::Copy { created })?;
     execute_wal_undo(UndoJournal::open(&log)?.pop_undo()?).await?;
     assert!(!dir.join("proof").exists());
+    let rows = UndoJournal::open(&log)?.recent()?;
+    assert!(rows
+        .first()
+        .is_some_and(|s| s.contains("Undone") && s.contains("proof →") && s.contains("ago")));
     execute_wal_redo(UndoJournal::open(&log)?.pop_redo()?).await?;
     assert_eq!(fs::read(dir.join("proof"))?, b"proof");
     let status = std::process::Command::new(std::env::current_exe()?)

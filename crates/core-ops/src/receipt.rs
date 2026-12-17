@@ -22,6 +22,8 @@ pub struct Created {
     path: VfsPath,
     parent: FileId,
     saved: VfsPath,
+    #[serde(default)]
+    pub(super) source: Option<VfsPath>,
     manifest: Arc<Mutex<Manifest>>,
 }
 
@@ -160,6 +162,7 @@ impl Created {
             path,
             parent: identity(&parent)?,
             saved,
+            source: None,
             manifest: Arc::new(Mutex::new(tree)),
         })
     }
@@ -196,7 +199,9 @@ impl Created {
         {
             return Err(unsafe_path(&path));
         }
-        Self::capture(path, tree)
+        let mut created = Self::capture(path, tree)?;
+        created.source = Some(src.clone());
+        Ok(created)
     }
     pub(super) fn file(path: VfsPath) -> Result<Self, OpsError> {
         let tree = snapshot(&path)?;
