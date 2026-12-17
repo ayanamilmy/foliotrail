@@ -24,8 +24,15 @@ class OperationsTest(unittest.TestCase):
         self.history = []
 
     def send(self, mode, paths=None, name=None, progress=lambda *args: None):
-        transfer([self.src] if paths is None else paths, self.b, mode, self.stop,
-                 progress, lambda *row: self.history.append(row), name)
+        transfer(
+            [self.src] if paths is None else paths,
+            self.b,
+            mode,
+            self.stop,
+            progress,
+            lambda *row: self.history.append(row),
+            name,
+        )
 
     def test_copy_tree(self):
         (self.b / "left").mkdir()
@@ -49,7 +56,7 @@ class OperationsTest(unittest.TestCase):
         undo = self.history[0][-1]
         st = undo.new.stat()
         undo.new.write_bytes(b"NEW")
-        os.utime(undo.new, ns=(st.st_atime_ns,st.st_mtime_ns))
+        os.utime(undo.new, ns=(st.st_atime_ns, st.st_mtime_ns))
         with self.assertRaises(ValueError):
             undo.undo()
         self.assertEqual(undo.new.read_bytes(), b"NEW")
@@ -59,7 +66,7 @@ class OperationsTest(unittest.TestCase):
         p = self.b / "doc.txt"
         p.write_bytes(b"new")
         with self.assertRaises(OSError):
-            exclusive_move(self.src,p)
+            exclusive_move(self.src, p)
         self.assertEqual(p.read_bytes(), b"new")
         self.assertTrue(self.src.exists())
         self.send("移动")
@@ -76,14 +83,20 @@ class OperationsTest(unittest.TestCase):
         self.assertTrue(self.src.exists())
 
     def test_cross_device_failure(self):
-        with patch("operations.exclusive_move", side_effect=OSError("EXDEV")), self.assertRaises(OSError):
+        with (
+            patch("operations.exclusive_move", side_effect=OSError("EXDEV")),
+            self.assertRaises(OSError),
+        ):
             self.send("移动")
         self.assertTrue(self.src.exists())
 
     def test_reject_unsafe_inputs(self):
-        for paths, name, mode in [([self.b], None, "复制"), ([], "../bad", "新建"),
-                                  ([self.src], "bad/abc", "重命名"),
-                                  ([self.a,self.src],None,"移动")]:
+        for paths, name, mode in [
+            ([self.b], None, "复制"),
+            ([], "../bad", "新建"),
+            ([self.src], "bad/abc", "重命名"),
+            ([self.a, self.src], None, "移动"),
+        ]:
             with self.assertRaises(ValueError):
                 self.send(mode, paths, name)
         self.assertTrue(self.src.exists())

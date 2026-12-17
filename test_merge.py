@@ -33,7 +33,10 @@ class MergeTests(unittest.TestCase):
         merge.execute(plan, self.stop, quiet)
 
     def events(self):
-        return [json.loads(s)["event"] for s in (self.dest / merge.LOG).read_text().splitlines()]
+        return [
+            json.loads(s)["event"]
+            for s in (self.dest / merge.LOG).read_text().splitlines()
+        ]
 
     def test_duplicate_changed_same_size_and_time(self):
         for root in (self.a, self.b):
@@ -53,8 +56,10 @@ class MergeTests(unittest.TestCase):
         plan = self.plan()
         self.assertEqual(plan.total, 6)
         self.assertFalse(self.dest.exists())
-        self.assertTrue({"内容相同", "同名不同内容", "大小写或规范化"} <=
-                        set.union(*(i.flags for i in plan.items)))
+        self.assertTrue(
+            {"内容相同", "同名不同内容", "大小写或规范化"}
+            <= set.union(*(i.flags for i in plan.items))
+        )
         self.run_copy(plan)
         self.assertEqual((self.dest / "data (2).txt").read_bytes(), b"B")
         self.assertEqual((self.dest / "data.txt").read_bytes(), b"A")
@@ -78,7 +83,12 @@ class MergeTests(unittest.TestCase):
                 merge.child(self.dest, name)
 
     def test_unsafe_destinations(self):
-        for dest in (self.a / "x", self.b, self.base / ".." / "x", self.a / "sub" / "x"):
+        for dest in (
+            self.a / "x",
+            self.b,
+            self.base / ".." / "x",
+            self.a / "sub" / "x",
+        ):
             self.dest = dest
             with self.assertRaises((ValueError, FileExistsError)):
                 self.plan()
@@ -102,9 +112,11 @@ class MergeTests(unittest.TestCase):
     def test_bad_hash(self):
         plan = self.plan()
         original = merge.digest
+
         def corrupt(path, *args):
             value, st = original(path, *args)
             return ("bad" if path.is_relative_to(self.dest) else value), st
+
         with patch.object(merge, "digest", corrupt), self.assertRaises(IOError):
             self.run_copy(plan)
         self.assertEqual(self.events()[-1], "错误")
@@ -121,6 +133,7 @@ class MergeTests(unittest.TestCase):
         link = self.a / "loop"
         if os.name == "nt":
             import _winapi
+
             _winapi.CreateJunction(str(self.a), str(link))
         else:
             link.symlink_to(self.a, target_is_directory=True)
