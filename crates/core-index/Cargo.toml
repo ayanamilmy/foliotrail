@@ -17,3 +17,6 @@ tokio-util.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 os-win.workspace = true
+
+[dev-dependencies]
+tempfile.workspace=true

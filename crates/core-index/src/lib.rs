@@ -76,6 +76,9 @@ pub async fn search_async(
     query: SearchQuery,
     cancel: CancellationToken,
 ) -> Result<SearchResponse, IndexError> {
+    if cancel.is_cancelled() {
+        return Err(IndexError::Cancelled);
+    }
     let trimmed = query.pattern.trim().to_owned();
     if trimmed.is_empty() {
         return Ok(SearchResponse {
@@ -172,7 +175,7 @@ pub async fn search_async(
                 hits: Vec::new(),
             });
         };
-        let hits = scan_bfs_sync(&root, &trimmed, limit, 25_000, &flag_blocking)?;
+        let hits = scan_bfs_sync(&root, &trimmed, limit, usize::MAX, &flag_blocking)?;
         Ok(SearchResponse {
             backend: SearchBackendKind::BuiltInFastScan,
             hits,
@@ -262,8 +265,8 @@ fn scan_bfs_sync(
         if cancel.load(Ordering::Relaxed) {
             return Err(IndexError::Cancelled);
         }
-        if depth > 6 || visited >= max_entries_visited {
-            continue;
+        if visited >= max_entries_visited {
+            break;
         }
         let fid = query_file_id_platform(&dir);
         if guard.enter(&dir, fid).is_err() {
@@ -274,41 +277,55 @@ fn scan_bfs_sync(
         };
 
         for i in 0..snap.len() {
-            visited += 1;
-            if visited >= max_entries_visited || cancel.load(Ordering::Relaxed) {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(IndexError::Cancelled);
+            }
+            if visited >= max_entries_visited {
                 break;
             }
+            visited += 1;
             let Ok(idx) = u32::try_from(i) else {
                 continue;
             };
             let name = snap.name(idx);
             let name_lower = snap.name_lower(idx);
             let kind = snap.kind(idx);
-            let full = dir.join(name);
+            let full = || dir.join(name);
 
             if let Some(base_score) = fuzzy_score(name_lower, &pattern_lower) {
                 let score = base_score.saturating_sub(depth * 10);
                 hits.push(SearchHit {
-                    path: full.clone(),
+                    path: full(),
                     is_dir: kind.is_dir_like(),
                     size: snap.size(idx),
                     score,
                 });
+                if hits.len() > limit.saturating_mul(2) {
+                    hits.sort_by(rank);
+                    hits.truncate(limit);
+                }
             }
 
-            if kind == EntryKind::Directory && depth < 6 && !name.starts_with('.') {
-                queue.push_back((full, depth + 1));
+            if kind == EntryKind::Directory
+                && (fid.is_valid() || depth < 64)
+                && !snap
+                    .flags(idx)
+                    .contains(core_model::EntryFlags::REPARSE_POINT)
+                && !name.starts_with('.')
+            {
+                queue.push_back((full(), depth + 1));
             }
         }
     }
 
-    hits.sort_by(|a, b| {
-        b.score
-            .cmp(&a.score)
-            .then_with(|| a.path.file_name().cmp(b.path.file_name()))
-    });
+    hits.sort_by(rank);
     hits.truncate(limit);
     Ok(hits)
+}
+fn rank(a: &SearchHit, b: &SearchHit) -> std::cmp::Ordering {
+    b.score
+        .cmp(&a.score)
+        .then_with(|| a.path.file_name().cmp(b.path.file_name()))
 }
 
 fn compute_single_folder_size(
@@ -328,20 +345,24 @@ fn compute_single_folder_size(
             return None;
         }
         let fid = query_file_id_platform(&current);
-        if guard.enter(&current, fid).is_err() {
-            continue;
+        if !fid.is_valid() || guard.enter(&current, fid).is_err() {
+            return None;
         }
-        let Ok(snap) = enumerate_dir_platform(&current, cancel) else {
-            continue;
-        };
+        let snap = enumerate_dir_platform(&current, cancel).ok()?;
         for i in 0..snap.len() {
             visited += 1;
             if visited > max_entries {
-                return Some(total_bytes);
+                return None;
             }
             let Ok(idx) = u32::try_from(i) else {
                 continue;
             };
+            if snap
+                .flags(idx)
+                .contains(core_model::EntryFlags::REPARSE_POINT)
+            {
+                continue;
+            }
             match snap.kind(idx) {
                 EntryKind::Directory => {
                     queue.push_back(current.join(snap.name(idx)));
@@ -520,6 +541,29 @@ fn enumerate_dir_platform(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_budget_and_incomplete_size() -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let dir = VfsPath::from_raw(&temp.path().to_string_lossy());
+        std::fs::write(temp.path().join("needle"), b"one")?;
+        let flag = AtomicBool::new(false);
+        assert_eq!(scan_bfs_sync(&dir, "needle", 1, 1, &flag)?.len(), 1);
+        assert_eq!(compute_single_folder_size(&dir, 0, &flag), None);
+        let mut child = temp.path().to_owned();
+        for _ in 0..12 {
+            child.push("deep");
+            std::fs::create_dir(&child)?;
+        }
+        std::fs::write(child.join("deep-record"), b"abc")?;
+        assert_eq!(scan_bfs_sync(&dir, "deep-record", 1, 100, &flag)?.len(), 1);
+        flag.store(true, Ordering::Relaxed);
+        assert!(matches!(
+            scan_bfs_sync(&dir, "deep-record", 1, 100, &flag),
+            Err(IndexError::Cancelled)
+        ));
+        Ok(())
+    }
 
     #[test]
     fn relevance_scoring_ranks_exact_over_prefix_over_substring() {

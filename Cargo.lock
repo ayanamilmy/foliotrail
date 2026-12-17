@@ -133,6 +133,7 @@ dependencies = [
  "core-model",
  "core-ops",
  "os-win",
+ "tempfile",
  "thiserror",
  "tokio",
  "tokio-util",
