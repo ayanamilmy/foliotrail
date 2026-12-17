@@ -1961,7 +1961,11 @@ impl ScenePainter {
             );
             stroke_rr(ctx, pill, Radii::PILL, &b.border_subtle, 1.0);
             let pct = (job.progress.clamp(0.0, 1.0) * 100.0).round() as u32;
-            let pill_label = format!("{}  {}%", job.title, pct);
+            let pill_label = format!(
+                "{}  {}%",
+                if job.paused { "Paused" } else { &job.title },
+                pct
+            );
             self.draw_text_tnum(
                 ctx,
                 &pill_label,
@@ -2029,7 +2033,7 @@ impl ScenePainter {
 
         self.draw_text(
             ctx,
-            "TRANSFER QUEUE",
+            "Ctrl+Shift+P  Pause / resume     Ctrl+Shift+K  Cancel",
             &self.fmt_ui_section,
             RectF::new(
                 card.left + Spacing::S12,

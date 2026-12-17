@@ -161,6 +161,8 @@ mod win_main {
         search_cancel: Option<CancellationToken>,
         watchers: HashMap<PaneId, (VfsPath, ActiveDirWatch)>,
         wal: Arc<Mutex<UndoJournal>>,
+        queues: core_ops::queue::Queues,
+        controls: HashMap<u64, core_ops::queue::Control>,
         next_job_id: u64,
         preview_cancel: CancellationToken,
         last_preview_path: Option<VfsPath>,
@@ -201,6 +203,8 @@ mod win_main {
                     search_cancel: None,
                     watchers: HashMap::new(),
                     wal: Arc::new(Mutex::new(UndoJournal::local())),
+                    queues: Default::default(),
+                    controls: HashMap::new(),
                     next_job_id: 1,
                     preview_cancel: CancellationToken::new(),
                     last_preview_path: None,
@@ -649,14 +653,44 @@ mod win_main {
                         let tx = self.action_tx.clone();
                         let hwnd_raw = self.hwnd.0 as isize;
                         let tx_prog = tx.clone();
+                        let ctl = core_ops::queue::Control::default();
+                        self.controls.insert(job_id, ctl.clone());
+                        let queues = self.queues.clone();
+                        let remote = sources
+                            .iter()
+                            .chain(std::iter::once(&dest_dir))
+                            .any(|p| p.scheme() != core_model::VfsScheme::Local);
+                        self.dispatch_action(Action::UpsertTransferJob(TransferJobSummary {
+                            id: job_id,
+                            title: "Queued".into(),
+                            subtitle: dest_dir.file_name().to_owned(),
+                            progress: 0.,
+                            bytes_per_sec: 0,
+                            paused: false,
+                        }));
                         self.runtime.spawn(async move {
+                            let Ok(_permit) = queues.admit(remote, &ctl).await else {
+                                let _ = tx.send(Action::RemoveTransferJob(job_id));
+                                wake_ui(hwnd_raw);
+                                return;
+                            };
+                            let last = Mutex::new(None::<std::time::Instant>);
                             let res = core_ops::copy_items(
                                 job_id,
                                 sources,
                                 dest_dir,
                                 ConflictPolicy::KeepBoth,
-                                CancellationToken::new(),
+                                ctl.token(),
                                 move |prog| {
+                                    ctl.checkpoint();
+                                    if let Ok(mut sent) = last.lock() {
+                                        if !prog.finished
+                                            && sent.is_some_and(|s| s.elapsed().as_millis() < 50)
+                                        {
+                                            return;
+                                        }
+                                        *sent = Some(std::time::Instant::now());
+                                    }
                                     let _ = tx_prog.send(Action::UpsertTransferJob(
                                         TransferJobSummary {
                                             id: prog.job_id,
@@ -703,14 +737,44 @@ mod win_main {
                         let tx = self.action_tx.clone();
                         let hwnd_raw = self.hwnd.0 as isize;
                         let tx_prog = tx.clone();
+                        let ctl = core_ops::queue::Control::default();
+                        self.controls.insert(job_id, ctl.clone());
+                        let queues = self.queues.clone();
+                        let remote = sources
+                            .iter()
+                            .chain(std::iter::once(&dest_dir))
+                            .any(|p| p.scheme() != core_model::VfsScheme::Local);
+                        self.dispatch_action(Action::UpsertTransferJob(TransferJobSummary {
+                            id: job_id,
+                            title: "Queued".into(),
+                            subtitle: dest_dir.file_name().to_owned(),
+                            progress: 0.,
+                            bytes_per_sec: 0,
+                            paused: false,
+                        }));
                         self.runtime.spawn(async move {
+                            let Ok(_permit) = queues.admit(remote, &ctl).await else {
+                                let _ = tx.send(Action::RemoveTransferJob(job_id));
+                                wake_ui(hwnd_raw);
+                                return;
+                            };
+                            let last = Mutex::new(None::<std::time::Instant>);
                             let res = core_ops::move_items(
                                 job_id,
                                 sources,
                                 dest_dir,
                                 ConflictPolicy::KeepBoth,
-                                CancellationToken::new(),
+                                ctl.token(),
                                 move |prog| {
+                                    ctl.checkpoint();
+                                    if let Ok(mut sent) = last.lock() {
+                                        if !prog.finished
+                                            && sent.is_some_and(|s| s.elapsed().as_millis() < 50)
+                                        {
+                                            return;
+                                        }
+                                        *sent = Some(std::time::Instant::now());
+                                    }
                                     let _ = tx_prog.send(Action::UpsertTransferJob(
                                         TransferJobSummary {
                                             id: prog.job_id,
@@ -1017,8 +1081,98 @@ mod win_main {
                 batch.push(action);
             }
             for action in batch {
+                if let Action::RemoveTransferJob(id) = &action {
+                    self.controls.remove(id);
+                }
                 self.dispatch_action(action);
             }
+        }
+
+        fn archive_selection(&mut self, pane: PaneId, extract: bool) {
+            let sources = self.state.selected_paths(pane);
+            let Some(first) = sources.first().cloned() else {
+                return;
+            };
+            let Some(dir) = first.parent() else { return };
+            if extract
+                && (sources.len() != 1 || !VfsPath::is_supported_archive_name(first.file_name()))
+            {
+                self.dispatch_action(Action::ShowToast {
+                    level: ToastLevel::Warning,
+                    text: "Select a single ZIP, TAR or TGZ archive".into(),
+                });
+                return;
+            }
+            let id = self.alloc_job_id();
+            let ctl = core_ops::queue::Control::default();
+            self.controls.insert(id, ctl.clone());
+            let queues = self.queues.clone();
+            let wal = self.wal.clone();
+            let tx = self.action_tx.clone();
+            let raw = self.hwnd.0 as isize;
+            self.dispatch_action(Action::UpsertTransferJob(TransferJobSummary {
+                id,
+                title: "Archive".into(),
+                subtitle: first.file_name().into(),
+                progress: 0.,
+                bytes_per_sec: 0,
+                paused: false,
+            }));
+            self.runtime.spawn(async move {
+                let remote = dir.scheme() != core_model::VfsScheme::Local;
+                let result = async {
+                    let _permit = queues.admit(remote, &ctl).await?;
+                    let token = ctl.token();
+                    let updates = tx.clone();
+                    let progress = move |p: core_ops::TransferProgress| {
+                        ctl.checkpoint();
+                        let _ = updates.send(Action::UpsertTransferJob(TransferJobSummary {
+                            id,
+                            title: p.title,
+                            subtitle: p.subtitle,
+                            progress: p.progress,
+                            bytes_per_sec: p.bytes_per_sec,
+                            paused: false,
+                        }));
+                        wake_ui(raw);
+                    };
+                    if extract {
+                        let target = core_ops::create_unique_folder(
+                            dir,
+                            format!("{} extracted", first.file_name()),
+                        )
+                        .await?;
+                        core_ops::extract_archive(
+                            id,
+                            first,
+                            target.path().clone(),
+                            token,
+                            progress,
+                        )
+                        .await?;
+                        Ok::<_, core_ops::OpsError>("Extracted into a new folder")
+                    } else {
+                        let target = dir.join(&format!("{}.zip", first.file_name()));
+                        let created =
+                            core_ops::compress_to_zip(id, sources, target, token, progress).await?;
+                        wal.lock()
+                            .map_err(|_| core_ops::OpsError::Unsafe("Journal locked".into()))?
+                            .try_record(WalEntry::Copy {
+                                created: vec![created],
+                            })?;
+                        Ok("ZIP created")
+                    }
+                }
+                .await;
+                let (level, text) = match result {
+                    Ok(msg) => (ToastLevel::Success, msg.to_owned()),
+                    Err(e) => (ToastLevel::Error, e.to_string()),
+                };
+                let _ = tx.send(Action::RemoveTransferJob(id));
+                let _ = tx.send(Action::Refresh(pane));
+                let _ = tx.send(Action::ShowToast { level, text });
+                wake_ui(raw);
+            });
         }
 
         fn target_pane(&self, x: f32, y: f32) -> Option<PaneId> {
@@ -1821,6 +1975,24 @@ mod win_main {
                 let alt_key = key_down(VK_MENU.0);
                 let pane = ctrl.state.active_pane;
 
+                if ctrl_key
+                    && shift_key
+                    && (vk == u16::from(b'P') || vk == u16::from(b'K'))
+                    && lparam.0 & (1 << 30) == 0
+                {
+                    if let Some(job) = ctrl.state.transfer_jobs.first_mut() {
+                        if let Some(ctl) = ctrl.controls.get(&job.id) {
+                            if vk == u16::from(b'K') {
+                                ctl.cancel()
+                            } else {
+                                job.paused = !job.paused;
+                                ctl.pause(job.paused)
+                            }
+                            let _ = InvalidateRect(hwnd, None, false);
+                        }
+                    }
+                    return LRESULT(0);
+                }
                 if ctrl.state.confirming_delete() && ![VK_CONTROL.0, VK_SHIFT.0].contains(&vk) {
                     if ctrl_key && shift_key && vk == VK_RETURN.0 && lparam.0 & (1 << 30) == 0 {
                         ctrl.dispatch_action(Action::ConfirmPermanentDelete(pane));
@@ -1925,6 +2097,11 @@ mod win_main {
                     }
                 } else if ctrl_key && vk == u16::from(b'R') {
                     ctrl.dispatch_action(Action::RefreshOrStop(pane));
+                } else if ctrl_key && shift_key && (vk == u16::from(b'B') || vk == u16::from(b'E'))
+                {
+                    if lparam.0 & (1 << 30) == 0 {
+                        ctrl.archive_selection(pane, vk == u16::from(b'E'))
+                    }
                 } else if ctrl_key && shift_key && vk == u16::from(b'N') {
                     ctrl.dispatch_action(Action::CreateNewFolder(pane));
                 } else if ctrl_key && shift_key && vk == u16::from(b'C') {
@@ -2161,6 +2338,9 @@ mod win_main {
             }
 
             WM_DESTROY => {
+                for ctl in ctrl.controls.values() {
+                    ctl.cancel()
+                }
                 ctrl.watchers.clear();
                 if let Some(tok) = ctrl.search_cancel.take() {
                     tok.cancel();

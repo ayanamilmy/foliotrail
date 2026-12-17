@@ -1355,7 +1355,9 @@ impl AppState {
 
             Action::UpsertTransferJob(job) => {
                 if let Some(existing) = self.transfer_jobs.iter_mut().find(|j| j.id == job.id) {
+                    let paused = existing.paused;
                     *existing = job;
+                    existing.paused = paused;
                 } else {
                     self.transfer_jobs.push(job);
                 }
@@ -1533,6 +1535,7 @@ impl AppState {
             } => {
                 if !paths.is_empty()
                     && !destination.is_virtual()
+                    && !destination.is_archive()
                     && self
                         .pane(pane)
                         .active()
@@ -2111,11 +2114,11 @@ impl AppState {
         })
     }
 
-    fn selected_paths(&self, pane: PaneId) -> Vec<VfsPath> {
+    pub fn selected_paths(&self, pane: PaneId) -> Vec<VfsPath> {
         let Some(tab) = self.pane(pane).active() else {
             return Vec::new();
         };
-        if tab.path.is_virtual() {
+        if tab.path.is_virtual() || tab.path.is_archive() {
             return Vec::new();
         }
         tab.selected_entries

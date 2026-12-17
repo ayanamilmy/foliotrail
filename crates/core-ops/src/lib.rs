@@ -15,6 +15,7 @@ use std::time::Instant;
 use core_model::{FileId, VfsPath};
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
+pub mod queue;
 mod receipt;
 pub use receipt::Created;
 mod history;
@@ -230,7 +231,7 @@ pub async fn copy_items<F>(
 where
     F: Fn(TransferProgress) + Send + Sync + 'static,
 {
-    let atomic_cancel = Arc::new(AtomicBool::new(false));
+    let atomic_cancel = Arc::new(AtomicBool::new(cancel.is_cancelled()));
     let cancel_flag = Arc::clone(&atomic_cancel);
     let cancel_token = cancel.clone();
     let cancel_watcher = tokio::spawn(async move {
@@ -312,7 +313,7 @@ pub async fn move_items<F>(
 where
     F: Fn(TransferProgress) + Send + Sync + 'static,
 {
-    let atomic_cancel = Arc::new(AtomicBool::new(false));
+    let atomic_cancel = Arc::new(AtomicBool::new(cancel.is_cancelled()));
     let cancel_flag = Arc::clone(&atomic_cancel);
     let cancel_token = cancel.clone();
     let cancel_watcher = tokio::spawn(async move {
@@ -532,7 +533,7 @@ pub async fn extract_archive<F>(
 where
     F: Fn(TransferProgress) + Send + Sync + 'static,
 {
-    let atomic_cancel = Arc::new(AtomicBool::new(false));
+    let atomic_cancel = Arc::new(AtomicBool::new(cancel.is_cancelled()));
     let cancel_flag = Arc::clone(&atomic_cancel);
     let cancel_token = cancel.clone();
     let cancel_watcher = tokio::spawn(async move {
@@ -807,7 +808,7 @@ pub async fn compress_to_zip<F>(
 where
     F: Fn(TransferProgress) + Send + Sync + 'static,
 {
-    let atomic_cancel = Arc::new(AtomicBool::new(false));
+    let atomic_cancel = Arc::new(AtomicBool::new(cancel.is_cancelled()));
     let cancel_flag = Arc::clone(&atomic_cancel);
     let cancel_token = cancel.clone();
     let cancel_watcher = tokio::spawn(async move {
@@ -848,12 +849,15 @@ where
     let final_zip = resolve_conflict_path(&parent, dest_zip.file_name(), ConflictPolicy::KeepBoth)
         .ok_or_else(|| OpsError::InvalidPath(dest_zip.as_canonical_string()))?;
 
-    let file = std::fs::File::create_new(final_zip.to_platform_display(false)).map_err(|e| {
-        OpsError::Os {
+    for src in sources {
+        receipt::check_destination(src, &parent)?;
+    }
+    let stage = parent.join(&format!(".foliotrail-part-{}", uuid::Uuid::new_v4()));
+    let file =
+        std::fs::File::create_new(stage.to_platform_display(false)).map_err(|e| OpsError::Os {
             code: e.raw_os_error().unwrap_or(0) as u32,
             message: e.to_string(),
-        }
-    })?;
+        })?;
     let mut writer = zip::ZipWriter::new(file);
     let opts = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated);
@@ -901,7 +905,7 @@ where
         bytes_per_sec: 0,
         finished: true,
     });
-    Created::file(final_zip)
+    Created::file(stage)?.publish(final_zip)
 }
 
 fn zip_entry_recursive<W: std::io::Write + std::io::Seek, F>(
