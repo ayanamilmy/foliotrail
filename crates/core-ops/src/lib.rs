@@ -1254,7 +1254,36 @@ fn trash_platform(p: &VfsPath) -> Result<(), OpsError> {
     let trash_dir = VfsPath::from_raw(&format!("{home}/.Trash"));
     let target = resolve_conflict_path(&trash_dir, p.file_name(), ConflictPolicy::KeepBoth)
         .ok_or_else(|| OpsError::InvalidPath(p.as_canonical_string()))?;
-    move_platform(p, &target)
+    match move_platform(p, &target) {
+        Ok(()) => Ok(()),
+        #[cfg(target_os = "macos")]
+        Err(_) => {
+            let escaped = p
+                .to_platform_display(false)
+                .replace('\\', "\\\\")
+                .replace('"', "\\\"");
+            let script = format!(
+                "tell application \"Finder\" to delete (POSIX file \"{escaped}\" as alias)"
+            );
+            let out = std::process::Command::new("osascript")
+                .args(["-e", &script])
+                .output()
+                .map_err(|e| OpsError::Os {
+                    code: e.raw_os_error().unwrap_or(0) as u32,
+                    message: e.to_string(),
+                })?;
+            if out.status.success() {
+                Ok(())
+            } else {
+                Err(OpsError::Os {
+                    code: 1,
+                    message: String::from_utf8_lossy(&out.stderr).trim().to_owned(),
+                })
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        Err(err) => Err(err),
+    }
 }
 
 #[cfg(not(windows))]

@@ -1488,6 +1488,14 @@ final class MainWindowController: NSWindowController, NSTextFieldDelegate, NSSea
         case 36: // Return -> Open focused item
             bridge.dispatch(["type": "ActivateFocusedRow", "pane": pane])
             return true
+        case 51: // Backspace without Cmd -> delete last char of live Type-to-Filter
+            if mods.isEmpty && !vm.activePaneDTO.filter_query.isEmpty {
+                let trimmed = String(vm.activePaneDTO.filter_query.dropLast())
+                filterField.stringValue = trimmed
+                bridge.dispatch(["type": "SetFilterQuery", "pane": pane, "query": trimmed])
+                return true
+            }
+            return false
         case 53: // Esc -> Clear live filter / cancel cut dimming / dismiss toast
             if !vm.activePaneDTO.filter_query.isEmpty {
                 filterField.stringValue = ""

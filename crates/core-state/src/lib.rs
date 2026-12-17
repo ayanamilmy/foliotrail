@@ -1094,6 +1094,12 @@ impl AppState {
                     }
                     tab.loading = false;
                     tab.error = Some(error);
+                    tab.snapshot = Arc::new(DirectorySnapshot::empty(tab.path.clone()));
+                    tab.view_indices.clear();
+                    tab.selected_entries.clear();
+                    tab.focus_row = None;
+                    tab.anchor_row = None;
+                    tab.folder_sizes.clear();
                     effects.push(Effect::InvalidateUi);
                 }
             }
@@ -2619,6 +2625,53 @@ mod tests {
             }
         )));
         assert!(!state.view_model().left.loading);
+    }
+
+    #[test]
+    fn snapshot_failed_clears_previous_directory_rows_and_surfaces_error() {
+        let dir_a = VfsPath::from_raw("/Users/dev/work");
+        let trash = VfsPath::from_raw("/Users/dev/.Trash");
+        let (mut state, _) = AppState::new(dir_a.clone(), dir_a.clone(), None);
+        let tab_id = state.left.tabs[0].id;
+        let tok1 = state.left.tabs[0].load_token;
+
+        let mut b = DirectorySnapshotBuilder::with_capacity(dir_a, 2);
+        b.push(SnapshotEntryInput {
+            name: "alpha.txt",
+            file_id: FileId::new(1, 1),
+            kind: EntryKind::File,
+            size: 42,
+            modified_ns: 0,
+            created_ns: 0,
+            flags: EntryFlags::empty(),
+            cloud_status: CloudStatus::Local,
+        });
+        let _ = state.dispatch(Action::SnapshotLoaded {
+            pane: PaneId::Left,
+            tab_id,
+            token: tok1,
+            snapshot: Arc::new(b.build()),
+            volume_free_bytes: None,
+            volume_total_bytes: None,
+        });
+        assert_eq!(state.view_model().left.visible_items, 1);
+
+        let _ = state.dispatch(Action::Navigate {
+            pane: PaneId::Left,
+            path: trash,
+        });
+        let tok2 = state.left.tabs[0].load_token;
+        let _ = state.dispatch(Action::SnapshotFailed {
+            pane: PaneId::Left,
+            tab_id,
+            token: tok2,
+            error: "Operation not permitted".to_owned(),
+        });
+
+        let vm = state.view_model();
+        assert_eq!(vm.left.visible_items, 0);
+        assert_eq!(vm.left.selected_count, 0);
+        assert_eq!(vm.left.error.as_deref(), Some("Operation not permitted"));
     }
 
     #[test]

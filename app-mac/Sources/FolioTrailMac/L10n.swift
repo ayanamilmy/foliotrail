@@ -72,9 +72,12 @@ enum L10n {
     }
 
     static func tabTitle(_ raw: String) -> String {
-        guard isZh else { return raw }
+        guard isZh else {
+            return raw == ".Trash" ? "Trash" : raw
+        }
         switch raw {
-        case "volumes", "Volumes": return "全部卷宗"
+        case "volumes", "Volumes", "This PC": return "全部卷宗"
+        case ".Trash", "Trash": return "废纸篓"
         case "Desktop": return "桌面"
         case "Documents": return "文稿"
         case "Downloads": return "下载"

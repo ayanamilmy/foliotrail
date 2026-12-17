@@ -27,7 +27,12 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
 
     private let galleryView = GalleryView()
 
-    private let emptyLabel = NSTextField(labelWithString: "")
+    private let emptyBox = NSStackView()
+    private let emptyIcon = NSImageView()
+    private let emptyLabel = NSTextField(wrappingLabelWithString: "")
+    private let emptyActions = NSStackView()
+    private let emptyGrantBtn = NSButton()
+    private let emptyFinderBtn = NSButton()
 
     // Inline rename floating bar (`F2` stem-only + `Tab`/`Shift+Tab` chained rename)
     private let renameBar = NSView()
@@ -97,8 +102,9 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
             galleryView.topAnchor.constraint(equalTo: renameBar.bottomAnchor),
             galleryView.bottomAnchor.constraint(equalTo: rootView.bottomAnchor),
 
-            emptyLabel.centerXAnchor.constraint(equalTo: tableScroll.centerXAnchor),
-            emptyLabel.centerYAnchor.constraint(equalTo: tableScroll.centerYAnchor),
+            emptyBox.centerXAnchor.constraint(equalTo: tableScroll.centerXAnchor),
+            emptyBox.centerYAnchor.constraint(equalTo: tableScroll.centerYAnchor),
+            emptyBox.widthAnchor.constraint(lessThanOrEqualToConstant: 420),
         ])
     }
 
@@ -199,6 +205,9 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
                 "row": row,
             ])
         }
+        tableView.isRowSelectedProvider = { [weak self] row in
+            self?.pane?.isSelected(row) ?? false
+        }
         tableView.onEmptyClick = { [weak self] in
             guard let self else { return }
             self.bridge.dispatch(["type": "ActivatePane", "pane": self.paneId])
@@ -276,11 +285,59 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
     }
 
     private func setupEmptyLabel() {
+        emptyBox.orientation = .vertical
+        emptyBox.alignment = .centerX
+        emptyBox.spacing = 10
+        emptyBox.isHidden = true
+        emptyBox.translatesAutoresizingMaskIntoConstraints = false
+
+        emptyIcon.translatesAutoresizingMaskIntoConstraints = false
+        emptyIcon.widthAnchor.constraint(equalToConstant: 36).isActive = true
+        emptyIcon.heightAnchor.constraint(equalToConstant: 36).isActive = true
+
         emptyLabel.font = NSFont.systemFont(ofSize: 13)
         emptyLabel.alignment = .center
-        emptyLabel.isHidden = true
         emptyLabel.translatesAutoresizingMaskIntoConstraints = false
-        rootView.addSubview(emptyLabel)
+
+        emptyGrantBtn.bezelStyle = .rounded
+        emptyGrantBtn.target = self
+        emptyGrantBtn.action = #selector(handleOpenFullDiskAccess)
+        emptyGrantBtn.translatesAutoresizingMaskIntoConstraints = false
+
+        emptyFinderBtn.bezelStyle = .rounded
+        emptyFinderBtn.target = self
+        emptyFinderBtn.action = #selector(handleOpenErrorPathInFinder)
+        emptyFinderBtn.translatesAutoresizingMaskIntoConstraints = false
+
+        emptyActions.orientation = .horizontal
+        emptyActions.spacing = 8
+        emptyActions.addArrangedSubview(emptyGrantBtn)
+        emptyActions.addArrangedSubview(emptyFinderBtn)
+        emptyActions.isHidden = true
+
+        emptyBox.addArrangedSubview(emptyIcon)
+        emptyBox.addArrangedSubview(emptyLabel)
+        emptyBox.addArrangedSubview(emptyActions)
+        rootView.addSubview(emptyBox)
+    }
+
+    @objc private func handleOpenFullDiskAccess() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    @objc private func handleOpenErrorPathInFinder() {
+        guard let pane else { return }
+        if pane.path.hasSuffix("/.Trash") {
+            let script = "tell application \"Finder\" to open trash\ntell application \"Finder\" to activate"
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+            proc.arguments = ["-e", script]
+            try? proc.run()
+        } else {
+            NSWorkspace.shared.open(URL(fileURLWithPath: pane.path))
+        }
     }
 
     func update(
@@ -340,21 +397,58 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
         galleryView.isHidden = (viewMode != "gallery")
 
         if pane.rows.isEmpty {
-            emptyLabel.isHidden = false
-            emptyLabel.textColor = pane.error != nil ? tokens.status_danger.nsColor : tokens.text_muted.nsColor
+            emptyBox.isHidden = false
+            let isPermError = pane.error.map {
+                $0.localizedCaseInsensitiveContains("Operation not permitted")
+                    || $0.localizedCaseInsensitiveContains("Permission denied")
+                    || $0.contains("os error 1")
+                    || $0.contains("os error 13")
+            } ?? false
+
             if let err = pane.error {
-                emptyLabel.stringValue = err
+                emptyIcon.isHidden = false
+                emptyIcon.image = NSImage(systemSymbolName: isPermError ? "lock.shield.fill" : "exclamationmark.triangle.fill", accessibilityDescription: nil)?
+                    .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 28, weight: .regular))
+                emptyIcon.contentTintColor = isPermError ? tokens.status_warning.nsColor : tokens.status_danger.nsColor
+                emptyLabel.textColor = tokens.text_primary.nsColor
+                if isPermError {
+                    let isTrash = pane.path.hasSuffix("/.Trash")
+                    emptyLabel.stringValue = isTrash
+                        ? L10n.t(
+                            "macOS 限制第三方应用直接读取「废纸篓」\n请在系统设置中为 FolioTrail 开启「完全磁盘访问权限」，或直接在访达中打开。",
+                            "macOS restricts apps from reading Trash directly.\nGrant FolioTrail \"Full Disk Access\" in System Settings, or open Trash in Finder."
+                        )
+                        : L10n.t(
+                            "没有权限访问此目录\n请在系统设置中授予「完全磁盘访问权限」。",
+                            "Permission denied for this folder.\nGrant Full Disk Access in System Settings."
+                        )
+                    emptyGrantBtn.title = L10n.t("前往系统设置授权", "Open System Settings")
+                    emptyFinderBtn.title = isTrash ? L10n.t("在访达中打开废纸篓", "Open Trash in Finder") : L10n.t("在访达中打开", "Open in Finder")
+                    emptyActions.isHidden = false
+                } else {
+                    emptyLabel.stringValue = err
+                    emptyActions.isHidden = true
+                }
             } else if pane.loading {
+                emptyIcon.isHidden = true
+                emptyActions.isHidden = true
+                emptyLabel.textColor = tokens.text_muted.nsColor
                 emptyLabel.stringValue = L10n.t("正在加载目录…", "Loading directory...")
             } else if !pane.filter_query.isEmpty {
+                emptyIcon.isHidden = true
+                emptyActions.isHidden = true
+                emptyLabel.textColor = tokens.text_muted.nsColor
                 emptyLabel.stringValue = L10n.t("没有匹配“\(pane.filter_query)”的项目", "No items match \"\(pane.filter_query)\"")
             } else {
+                emptyIcon.isHidden = true
+                emptyActions.isHidden = true
+                emptyLabel.textColor = tokens.text_muted.nsColor
                 emptyLabel.stringValue = pane.is_archive
                     ? L10n.t("压缩包目录为空", "Archive folder is empty")
                     : L10n.t("此文件夹为空", "This folder is empty")
             }
         } else {
-            emptyLabel.isHidden = true
+            emptyBox.isHidden = true
         }
 
         let langChanged = (lastLang != L10n.current)
@@ -957,6 +1051,7 @@ private final class FolioTableView: NSTableView {
     var onRowDoubleClick: ((Int) -> Void)?
     var onMiddleClick: ((Int) -> Void)?
     var onEmptyClick: (() -> Void)?
+    var isRowSelectedProvider: ((Int) -> Bool)?
 
     override func mouseDown(with event: NSEvent) {
         let pt = convert(event.locationInWindow, from: nil)
@@ -990,7 +1085,10 @@ private final class FolioTableView: NSTableView {
         let pt = convert(event.locationInWindow, from: nil)
         let row = self.row(at: pt)
         if row >= 0 {
-            onRowClick?(row, [])
+            // Preserve multi-selection when right-clicking a row that is already selected!
+            if !(isRowSelectedProvider?(row) ?? false) {
+                onRowClick?(row, [])
+            }
         } else {
             onEmptyClick?()
         }
