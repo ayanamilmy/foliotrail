@@ -127,7 +127,7 @@ impl FtEngine {
             git_cancels: HashMap::new(),
             git_statuses: HashMap::new(),
             search_cancel: None,
-            wal: UndoJournal::new(),
+            wal: UndoJournal::local(),
             next_job_id: 1,
             last_preview_path: None,
             left_rows_rev: 1,

@@ -199,7 +199,7 @@ mod win_main {
                     folder_size_cancels: HashMap::new(),
                     search_cancel: None,
                     watchers: HashMap::new(),
-                    wal: Arc::new(Mutex::new(UndoJournal::new())),
+                    wal: Arc::new(Mutex::new(UndoJournal::local())),
                     next_job_id: 1,
                     last_preview_path: None,
                     hover: None,

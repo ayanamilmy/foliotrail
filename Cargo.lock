@@ -105,6 +105,7 @@ name = "core-model"
 version = "2.0.0-alpha.1"
 dependencies = [
  "bitflags",
+ "serde",
 ]
 
 [[package]]
@@ -115,13 +116,17 @@ dependencies = [
  "core-vfs",
  "flate2",
  "os-win",
+ "redb",
  "rustix",
+ "serde",
+ "serde_json",
  "sha2",
  "tar",
  "tempfile",
  "thiserror",
  "tokio",
  "tokio-util",
+ "tracing",
  "uuid",
  "zip",
 ]
@@ -476,6 +481,15 @@ name = "r-efi"
 version = "7.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
+
+[[package]]
+name = "redb"
+version = "2.6.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3d64e07496d293ad8ed401c4d193d5b9f0f97671fbd5bf21d691a0c7d2c53dc8"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "regex-automata"

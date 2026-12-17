@@ -8,7 +8,7 @@ use std::{
     time::SystemTime,
 };
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Node {
     id: FileId,
     born: Option<SystemTime>,
@@ -17,7 +17,7 @@ struct Node {
 }
 type Manifest = BTreeMap<String, Node>;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Created {
     path: VfsPath,
     parent: FileId,
@@ -315,4 +315,40 @@ pub(super) fn relocate(items: &[Created], redo: bool) -> Result<(), OpsError> {
         }
     }
     result
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(super) struct MoveProof {
+    from: VfsPath,
+    to: VfsPath,
+    first_parent: FileId,
+    second_parent: FileId,
+    tree: Manifest,
+}
+
+impl MoveProof {
+    fn parent(path: &VfsPath) -> Result<FileId, OpsError> {
+        let parent = path.parent().ok_or_else(|| unsafe_path(path))?;
+        check_path(&parent)?;
+        identity(&parent)
+    }
+    pub(super) fn capture(from: &VfsPath, to: &VfsPath) -> Result<Self, OpsError> {
+        Ok(Self {
+            from: from.clone(),
+            to: to.clone(),
+            first_parent: Self::parent(from)?,
+            second_parent: Self::parent(to)?,
+            tree: snapshot(to)?,
+        })
+    }
+    pub(super) fn verify(&self, redo: bool) -> Result<(), OpsError> {
+        let current = if redo { &self.from } else { &self.to };
+        if Self::parent(&self.from)? != self.first_parent
+            || Self::parent(&self.to)? != self.second_parent
+            || snapshot(current)? != self.tree
+        {
+            return Err(unsafe_path(current));
+        }
+        Ok(())
+    }
 }

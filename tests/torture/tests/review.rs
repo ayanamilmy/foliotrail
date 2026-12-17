@@ -148,3 +148,43 @@ async fn symlink_swap_is_refused() -> TestResult {
     assert_eq!(fs::read(target)?, b"safe");
     Ok(())
 }
+
+#[tokio::test]
+async fn durable_copy_replay_and_process_interruption() -> TestResult {
+    const VAR: &str = "FT_TEST_RESERVE_AND_EXIT";
+    if let Some(path) = std::env::var_os(VAR) {
+        let mut j = UndoJournal::open(Path::new(&path))?;
+        let _ticket = j.pop_undo()?;
+        std::process::exit(77);
+    }
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let log = root.join("undo.redb");
+    let dir = root.join("dest");
+    fs::create_dir(&dir)?;
+    let src = root.join("proof");
+    fs::write(&src, b"proof")?;
+    let created = core_ops::copy_items(
+        1,
+        vec![path(&src)],
+        path(&dir),
+        core_ops::ConflictPolicy::KeepBoth,
+        tokio_util::sync::CancellationToken::new(),
+        |_| {},
+    )
+    .await?;
+    UndoJournal::open(&log)?.try_record(WalEntry::Copy { created })?;
+    execute_wal_undo(UndoJournal::open(&log)?.pop_undo()?).await?;
+    assert!(!dir.join("proof").exists());
+    execute_wal_redo(UndoJournal::open(&log)?.pop_redo()?).await?;
+    assert_eq!(fs::read(dir.join("proof"))?, b"proof");
+    let status = std::process::Command::new(std::env::current_exe()?)
+        .args(["--exact", "durable_copy_replay_and_process_interruption"])
+        .env(VAR, &log)
+        .status()?;
+    assert_eq!(status.code(), Some(77));
+    let recovered = UndoJournal::open(&log)?;
+    assert!(!recovered.can_undo() && !recovered.can_redo());
+    assert_eq!(fs::read(dir.join("proof"))?, b"proof");
+    Ok(())
+}

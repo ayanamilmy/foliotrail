@@ -6,7 +6,7 @@
 use std::fmt;
 
 /// Logical VFS namespace scheme.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum VfsScheme {
     Local,
     Unc,
@@ -21,7 +21,7 @@ pub enum VfsScheme {
 /// Internally stores a canonical forward-slash representation (`C:/Users/Alice`,
 /// `//server/share/dir`, `//wsl.localhost/Ubuntu/home`, `/Users/alice`).
 /// Preserves exact segment names including trailing dots/spaces, CJK, Arabic RTL, and Emoji.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct VfsPath {
     scheme: VfsScheme,
     /// Root prefix, e.g. `"C:"`, `"//server/share"`, `"//wsl.localhost/Ubuntu"`, or `""` for POSIX `/`.

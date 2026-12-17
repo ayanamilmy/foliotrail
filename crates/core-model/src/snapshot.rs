@@ -11,7 +11,9 @@ use crate::VfsPath;
 
 /// OS-agnostic persistent file identifier: `(VolumeSerialNumber, FileId128)` on Windows,
 /// `(dev_t, ino_t)` on macOS/POSIX. Used for symlink cycle detection and thumbnail cache keys.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub struct FileId {
     pub volume: u64,
     pub object_id: u128,

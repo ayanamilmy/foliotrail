@@ -78,7 +78,7 @@ pub struct TransferProgress {
 }
 
 /// A single recorded WAL mutation entry for cross-folder `Ctrl+Z` / `Ctrl+Y`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum WalEntry {
     Rename { from: VfsPath, to: VfsPath },
     BatchRename { pairs: Vec<(VfsPath, VfsPath)> },
@@ -375,7 +375,7 @@ pub async fn execute_wal_undo(entry: impl Into<Ticket>) -> Result<String, OpsErr
             WalEntry::CreateDir { path } => path.undo_dir()?,
             WalEntry::Copy { created } => receipt::relocate(&created, false)?,
         }
-        ticket.commit();
+        ticket.commit()?;
         Ok(format!("Undone: {desc}"))
     })
     .await
@@ -406,7 +406,7 @@ pub async fn execute_wal_redo(entry: impl Into<Ticket>) -> Result<String, OpsErr
             WalEntry::CreateDir { path } => path.redo_dir()?,
             WalEntry::Copy { created } => receipt::relocate(&created, true)?,
         }
-        ticket.commit();
+        ticket.commit()?;
         Ok(format!("Redone: {desc}"))
     })
     .await
