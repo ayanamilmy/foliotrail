@@ -341,6 +341,20 @@ impl MoveProof {
             tree: snapshot(to)?,
         })
     }
+    // NTFS can inherit the old birth time of a reused destination name.
+    // Only refresh that root field immediately after our own successful rename.
+    #[cfg(windows)]
+    pub(super) fn after_move(&mut self, redo: bool) -> Result<(), OpsError> {
+        let path = if redo { &self.to } else { &self.from };
+        let actual = snapshot(path)?;
+        if let (Some(old), Some(new)) = (self.tree.get_mut(""), actual.get("")) {
+            old.born = new.born;
+        }
+        if self.tree != actual {
+            return Err(unsafe_path(path));
+        }
+        Ok(())
+    }
     pub(super) fn verify(&self, redo: bool) -> Result<(), OpsError> {
         let current = if redo { &self.from } else { &self.to };
         if Self::parent(&self.from)? != self.first_parent

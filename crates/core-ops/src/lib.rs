@@ -1374,6 +1374,7 @@ mod tests {
         let a = tmp.path().join("a.txt");
         let b = tmp.path().join("b.txt");
         std::fs::write(&a, b"alpha")?;
+        std::thread::sleep(std::time::Duration::from_millis(35));
         std::fs::write(&b, b"beta")?;
 
         let va = VfsPath::from_raw(&a.to_string_lossy());

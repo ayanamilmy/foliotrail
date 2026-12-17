@@ -170,12 +170,20 @@ impl Ticket {
         Ok(self.entry.clone())
     }
     pub(super) fn commit(mut self) -> Result<(), OpsError> {
+        #[cfg(windows)]
+        if let Some((_, redo)) = &self.reservation {
+            for proof in &mut self.proof {
+                proof.after_move(*redo)?;
+            }
+        }
         self.finish(true)
     }
     fn finish(&mut self, success: bool) -> Result<(), OpsError> {
         if let Some((owner, redo)) = self.reservation.take() {
             let mut h = owner.0.lock().map_err(failure)?;
             if success {
+                let slot = if redo { h.cursor } else { h.cursor - 1 };
+                h.entries[slot].proof = std::mem::take(&mut self.proof);
                 if redo {
                     h.cursor += 1
                 } else {
