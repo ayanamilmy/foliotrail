@@ -188,3 +188,32 @@ async fn durable_copy_replay_and_process_interruption() -> TestResult {
     assert_eq!(fs::read(dir.join("proof"))?, b"proof");
     Ok(())
 }
+#[tokio::test]
+async fn publish_only_after_verification() -> Result<(), Box<dyn std::error::Error>> {
+    use std::{fs, io::Write};
+    let d = tempfile::tempdir()?;
+    let src = d.path().join("source.txt");
+    let dst = d.path().join("dst");
+    fs::create_dir(&dst)?;
+    fs::write(&src, b"data")?;
+    let other = dst.join("source.txt");
+    let result = core_ops::copy_items(
+        1,
+        vec![VfsPath::from_raw(&src.to_string_lossy())],
+        VfsPath::from_raw(&dst.to_string_lossy()),
+        core_ops::ConflictPolicy::KeepBoth,
+        tokio_util::sync::CancellationToken::new(),
+        move |p| {
+            if !p.finished {
+                if let Ok(mut f) = fs::File::create_new(&other) {
+                    let _ = f.write_all(b"other");
+                }
+            }
+        },
+    )
+    .await;
+    assert!(result.is_err(), "published before verification");
+    assert_eq!(fs::read(dst.join("source.txt"))?, b"other");
+    assert_eq!(fs::read(src)?, b"data");
+    Ok(())
+}

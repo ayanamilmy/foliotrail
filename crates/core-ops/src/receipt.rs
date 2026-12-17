@@ -61,6 +61,24 @@ pub(super) fn check_path(p: &VfsPath) -> Result<(), OpsError> {
     Ok(())
 }
 
+pub(super) fn check_destination(source: &VfsPath, dest: &VfsPath) -> Result<(), OpsError> {
+    check_path(dest)?;
+    check_path(source)?;
+    if source.parent().is_none() || !core_vfs::valid_leaf(source.file_name()) {
+        return Err(unsafe_path(source));
+    }
+    if fs::symlink_metadata(native(source)?)?.is_dir() {
+        let src = identity(source)?;
+        let mut current = Some(dest.clone());
+        while let Some(dir) = current {
+            if identity(&dir)? == src {
+                return Err(unsafe_path(dest));
+            }
+            current = dir.parent();
+        }
+    }
+    Ok(())
+}
 fn identity(p: &VfsPath) -> Result<FileId, OpsError> {
     let id = query_file_id_platform(p)?;
     if id.object_id == 0 {
@@ -144,6 +162,27 @@ impl Created {
             saved,
             manifest: Arc::new(Mutex::new(tree)),
         })
+    }
+    pub(super) fn publish(mut self, dst: VfsPath) -> Result<Self, OpsError> {
+        self.check_parent()?;
+        if self.path.parent() != dst.parent() {
+            return Err(unsafe_path(&dst));
+        }
+        relocate_owned(&self, &self.path, &dst)?;
+        self.path = dst;
+        // The directory entry can inherit a tunneled creation time after publication.
+        #[cfg(windows)]
+        {
+            let mut manifest = self.manifest.lock().map_err(|_| unsafe_path(&self.path))?;
+            let root = manifest
+                .get_mut("")
+                .ok_or_else(|| unsafe_path(&self.path))?;
+            if identity(&self.path)? != root.id {
+                return Err(unsafe_path(&self.path));
+            }
+            root.born = fs::symlink_metadata(native(&self.path)?)?.created().ok();
+        }
+        Ok(self)
     }
     pub(super) fn copied(path: VfsPath, src: &VfsPath) -> Result<Self, OpsError> {
         let tree = snapshot(&path)?;

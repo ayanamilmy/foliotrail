@@ -188,9 +188,7 @@ where
 
     loop {
         if cancel.load(Ordering::Relaxed) {
-            drop(dst_guard);
-            // SAFETY: Clean up partial file on cancel.
-            let _ = unsafe { DeleteFileW(PCWSTR(dst_wide.as_ptr())) };
+            // Retain the private staging name. Never unlink a possibly reused path.
             return Err(WinOsError::Cancelled);
         }
 

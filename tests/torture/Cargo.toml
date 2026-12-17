@@ -10,6 +10,7 @@ publish = false
 workspace = true
 
 [dev-dependencies]
+tracing.workspace = true
 core-index.workspace = true
 core-model.workspace = true
 core-state.workspace = true

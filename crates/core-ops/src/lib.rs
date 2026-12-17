@@ -254,7 +254,9 @@ where
             let Some(dst) = resolve_conflict_path(&dest_dir, src.file_name(), policy) else {
                 continue;
             };
-            copy_entry_recursive(src, &dst, &mut guard, &flag_blocking, &mut |chunk| {
+            receipt::check_destination(src, &dest_dir)?;
+            let stage = dest_dir.join(&format!(".foliotrail-part-{}", uuid::Uuid::new_v4()));
+            copy_entry_recursive(src, &stage, &mut guard, &flag_blocking, &mut |chunk| {
                 bytes_done = bytes_done.saturating_add(chunk);
                 let elapsed = start.elapsed().as_secs_f64().max(0.01);
                 let bps = (bytes_done as f64 / elapsed) as u64;
@@ -268,7 +270,11 @@ where
                     finished: false,
                 });
             })?;
-            created.push(Created::copied(dst, src)?);
+            let verified = Created::copied(stage, src)?;
+            if cancel.is_cancelled() {
+                return Err(OpsError::Cancelled);
+            }
+            created.push(verified.publish(dst)?);
         }
 
         let elapsed = start.elapsed().as_secs_f64().max(0.01);
@@ -330,6 +336,7 @@ where
             let Some(dst) = resolve_conflict_path(&dest_dir, src.file_name(), policy) else {
                 continue;
             };
+            receipt::check_destination(src, &dest_dir)?;
             move_platform(src, &dst)?;
             pairs.push((src.clone(), dst));
             on_progress(TransferProgress {
