@@ -35,6 +35,20 @@ class MergeTests(unittest.TestCase):
     def events(self):
         return [json.loads(s)["event"] for s in (self.dest / merge.LOG).read_text().splitlines()]
 
+    def test_duplicate_changed_same_size_and_time(self):
+        for root in (self.a, self.b):
+            (root / "demo").write_bytes(b"old")
+        plan = self.plan()
+        p = self.b / "demo"
+        st = p.stat()
+        p.write_bytes(b"NEW")
+        os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns))
+        with self.assertRaisesRegex(ValueError, "重新预览"):
+            self.run_copy(plan)
+        self.assertNotIn("完成", self.events())
+        self.assertEqual(self.events()[-1], "错误")
+        self.assertEqual(p.read_bytes(), b"NEW")
+
     def test_versions(self):
         plan = self.plan()
         self.assertEqual(plan.total, 6)

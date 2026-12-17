@@ -223,6 +223,7 @@ def execute(plan, stop, report):
     root.mkdir()
     owned = {root: directory(root)}
     done = 0
+    work = sum(i.size * (1 + len(i.origins)) for i in plan.items)
     with (root / LOG).open("x", encoding="utf8", buffering=1) as log:
         def record(event, **fields):
             log.write(json.dumps(dict(time=datetime.now().astimezone().isoformat(),
@@ -251,21 +252,28 @@ def execute(plan, stop, report):
                 def tick(n):
                     nonlocal done
                     done += n
-                    report(stage, done, plan.total * 2, str(item.rel))
+                    report(stage, done, work, str(item.rel))
 
+                def verify_source(src, stamp, output=None):
+                    try:
+                        validate_chain(src.parent)
+                        result, _ = digest(src, stop, tick, output, stamp)
+                        if result != item.sha:
+                            raise ValueError("SHA-256 不一致")
+                    except (ValueError, FileNotFoundError) as exc:
+                        raise ValueError(f"来源发生变化，请重新预览 · {src} · {exc}") from exc
+
+                stage = "复核去重来源"
+                for src, stamp in item.origins[1:]:
+                    verify_source(src, stamp)
                 stage = "复制"
                 tick(0)
-                for src, stamp in item.origins:
-                    validate_chain(src.parent)
-                    if signature(src.lstat()) != stamp:
-                        raise ValueError(f"来源已变化 · {src}")
-                src, stamp = item.origins[0]
                 with dst.open("xb") as out:
-                    result, _ = digest(src, stop, tick, out, stamp)
+                    verify_source(*item.origins[0], out)
                     out.flush()
                     os.fsync(out.fileno())
                 stage = "回读校验"
-                if result != item.sha or digest(dst, stop, tick)[0] != item.sha:
+                if digest(dst, stop, tick)[0] != item.sha:
                     raise IOError(f"校验失败 · {dst}")
                 record("已验证", path=item.rel, sha256=item.sha)
             record("完成")
