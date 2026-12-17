@@ -73,6 +73,7 @@ pub struct TransferProgress {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WalEntry {
     Rename { from: VfsPath, to: VfsPath },
+    BatchRename { pairs: Vec<(VfsPath, VfsPath)> },
     Move { pairs: Vec<(VfsPath, VfsPath)> },
     Copy { created: Vec<VfsPath> },
     CreateDir { path: VfsPath },
@@ -84,6 +85,7 @@ impl WalEntry {
             Self::Rename { from, to } => {
                 format!("Rename {} -> {}", from.file_name(), to.file_name())
             }
+            Self::BatchRename { pairs } => format!("Batch rename {} item(s)", pairs.len()),
             Self::Move { pairs } => format!("Move {} item(s)", pairs.len()),
             Self::Copy { created } => format!("Copy {} item(s)", created.len()),
             Self::CreateDir { path } => format!("New folder {}", path.file_name()),
@@ -115,6 +117,17 @@ impl UndoJournal {
 
     pub fn can_redo(&self) -> bool {
         self.cursor < self.entries.len()
+    }
+
+    pub fn peek_undo_description(&self) -> Option<String> {
+        if self.cursor == 0 {
+            return None;
+        }
+        self.entries.get(self.cursor - 1).map(WalEntry::describe)
+    }
+
+    pub fn peek_redo_description(&self) -> Option<String> {
+        self.entries.get(self.cursor).map(WalEntry::describe)
     }
 
     pub fn pop_undo(&mut self) -> Result<WalEntry, OpsError> {
@@ -400,6 +413,11 @@ pub async fn execute_wal_undo(entry: WalEntry) -> Result<String, OpsError> {
             WalEntry::Rename { from, to } => {
                 move_platform(&to, &from)?;
             }
+            WalEntry::BatchRename { pairs } => {
+                let reversed: Vec<(VfsPath, VfsPath)> =
+                    pairs.into_iter().rev().map(|(f, t)| (t, f)).collect();
+                batch_rename_two_phase_sync(&reversed)?;
+            }
             WalEntry::Move { pairs } => {
                 for (from, to) in pairs.into_iter().rev() {
                     move_platform(&to, &from)?;
@@ -435,6 +453,9 @@ pub async fn execute_wal_redo(entry: WalEntry) -> Result<String, OpsError> {
             WalEntry::Rename { from, to } => {
                 move_platform(&from, &to)?;
             }
+            WalEntry::BatchRename { pairs } => {
+                batch_rename_two_phase_sync(&pairs)?;
+            }
             WalEntry::Move { pairs } => {
                 for (from, to) in pairs {
                     move_platform(&from, &to)?;
@@ -459,10 +480,512 @@ pub async fn execute_wal_redo(entry: WalEntry) -> Result<String, OpsError> {
     })?
 }
 
-/// Reads up to 4 KiB of a text/code file safely off the UI thread (zero COM handlers, MotW-safe).
+/// Atomically batch-renames `(from, to)` pairs using a collision-free two-phase staging rename
+/// so swap chains (`a -> b`, `b -> a`) and numeric shifts (`1 -> 2`, `2 -> 3`) never clobber data.
+pub async fn batch_rename_items(
+    pairs: Vec<(VfsPath, VfsPath)>,
+) -> Result<Vec<(VfsPath, VfsPath)>, OpsError> {
+    tokio::task::spawn_blocking(move || {
+        let filtered: Vec<(VfsPath, VfsPath)> = pairs.into_iter().filter(|(f, t)| f != t).collect();
+        if filtered.is_empty() {
+            return Ok(Vec::new());
+        }
+        batch_rename_two_phase_sync(&filtered)?;
+        Ok(filtered)
+    })
+    .await
+    .map_err(|e| OpsError::Os {
+        code: 0,
+        message: e.to_string(),
+    })?
+}
+
+fn batch_rename_two_phase_sync(pairs: &[(VfsPath, VfsPath)]) -> Result<(), OpsError> {
+    use std::collections::HashSet;
+
+    let sources: HashSet<VfsPath> = pairs.iter().map(|(f, _)| f.clone()).collect();
+    let mut seen_targets: HashSet<VfsPath> = HashSet::with_capacity(pairs.len());
+    for (from, to) in pairs {
+        if !path_exists(from) {
+            return Err(OpsError::InvalidPath(format!(
+                "Source not found: {}",
+                from.as_canonical_string()
+            )));
+        }
+        if !seen_targets.insert(to.clone()) {
+            return Err(OpsError::InvalidPath(format!(
+                "Duplicate destination in batch rename: {}",
+                to.file_name()
+            )));
+        }
+        if path_exists(to) && !sources.contains(to) {
+            return Err(OpsError::InvalidPath(format!(
+                "Target already exists: {}",
+                to.file_name()
+            )));
+        }
+    }
+
+    let mut staged: Vec<(VfsPath, VfsPath, VfsPath)> = Vec::with_capacity(pairs.len());
+    let nonce = std::process::id();
+
+    for (idx, (from, to)) in pairs.iter().enumerate() {
+        let Some(parent) = from.parent() else {
+            return Err(OpsError::InvalidPath(from.as_canonical_string()));
+        };
+        let mut temp = parent.join(&format!(".ft_batch_{nonce}_{idx}.tmp"));
+        let mut salt = 0u32;
+        while path_exists(&temp) {
+            salt = salt.saturating_add(1);
+            temp = parent.join(&format!(".ft_batch_{nonce}_{idx}_{salt}.tmp"));
+        }
+        if let Err(err) = move_platform(from, &temp) {
+            for (orig_from, orig_temp, _) in staged.into_iter().rev() {
+                let _ = move_platform(&orig_temp, &orig_from);
+            }
+            return Err(err);
+        }
+        staged.push((from.clone(), temp, to.clone()));
+    }
+
+    let mut committed: Vec<(VfsPath, VfsPath)> = Vec::with_capacity(staged.len());
+    for (idx, (orig_from, temp, to)) in staged.iter().enumerate() {
+        if let Err(err) = move_platform(temp, to) {
+            for (c_from, c_to) in committed.into_iter().rev() {
+                let _ = move_platform(&c_to, &c_from);
+            }
+            for (r_from, r_temp, _) in staged[idx..].iter().rev() {
+                let _ = move_platform(r_temp, r_from);
+            }
+            return Err(err);
+        }
+        committed.push((orig_from.clone(), to.clone()));
+    }
+
+    Ok(())
+}
+
+/// Extracts a `.zip`, `.jar`, `.tar`, `.tgz`, or `.tar.gz` archive safely into `dest_dir`
+/// with strict path-traversal (Zip-Slip) validation and live progress reporting.
+pub async fn extract_archive<F>(
+    job_id: u64,
+    archive_path: VfsPath,
+    dest_dir: VfsPath,
+    cancel: CancellationToken,
+    on_progress: F,
+) -> Result<VfsPath, OpsError>
+where
+    F: Fn(TransferProgress) + Send + Sync + 'static,
+{
+    let atomic_cancel = Arc::new(AtomicBool::new(false));
+    let cancel_flag = Arc::clone(&atomic_cancel);
+    let cancel_token = cancel.clone();
+    let cancel_watcher = tokio::spawn(async move {
+        cancel_token.cancelled().await;
+        cancel_flag.store(true, Ordering::Relaxed);
+    });
+
+    let flag_blocking = Arc::clone(&atomic_cancel);
+    let res = tokio::task::spawn_blocking(move || {
+        extract_archive_sync(
+            job_id,
+            &archive_path,
+            &dest_dir,
+            &flag_blocking,
+            &on_progress,
+        )
+    })
+    .await;
+
+    cancel_watcher.abort();
+
+    match res {
+        Ok(r) => r,
+        Err(e) => Err(OpsError::Os {
+            code: 0,
+            message: e.to_string(),
+        }),
+    }
+}
+
+fn extract_archive_sync<F>(
+    job_id: u64,
+    archive_path: &VfsPath,
+    dest_dir: &VfsPath,
+    cancel: &AtomicBool,
+    on_progress: &F,
+) -> Result<VfsPath, OpsError>
+where
+    F: Fn(TransferProgress),
+{
+    use std::io::{Read, Write};
+
+    let os_archive = archive_path.to_platform_display(false);
+    let os_dest = dest_dir.to_platform_display(false);
+    std::fs::create_dir_all(&os_dest).map_err(|e| OpsError::Os {
+        code: e.raw_os_error().unwrap_or(0) as u32,
+        message: e.to_string(),
+    })?;
+
+    let title = format!("Extracting {}", archive_path.file_name());
+    let start = Instant::now();
+    let mut bytes_done: u64 = 0;
+    let lower = os_archive.to_ascii_lowercase();
+
+    if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") || lower.ends_with(".tar") {
+        let file = std::fs::File::open(&os_archive).map_err(|e| OpsError::Os {
+            code: e.raw_os_error().unwrap_or(0) as u32,
+            message: e.to_string(),
+        })?;
+        let reader: Box<dyn Read> = if lower.ends_with(".tar") {
+            Box::new(file)
+        } else {
+            Box::new(flate2::read::GzDecoder::new(file))
+        };
+        let mut archive = tar::Archive::new(reader);
+        let entries = archive.entries().map_err(|e| OpsError::Os {
+            code: 0,
+            message: format!("TAR extract failed: {e}"),
+        })?;
+        for entry_res in entries {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(OpsError::Cancelled);
+            }
+            let mut entry = entry_res.map_err(|e| OpsError::Os {
+                code: 0,
+                message: e.to_string(),
+            })?;
+            let rel = entry.path().map_err(|e| OpsError::Os {
+                code: 0,
+                message: e.to_string(),
+            })?;
+            let safe_rel = sanitize_relative_path(&rel.to_string_lossy())?;
+            if safe_rel.as_os_str().is_empty() {
+                continue;
+            }
+            let out_path = std::path::Path::new(&os_dest).join(&safe_rel);
+            if entry.header().entry_type().is_dir() {
+                std::fs::create_dir_all(&out_path).map_err(|e| OpsError::Os {
+                    code: e.raw_os_error().unwrap_or(0) as u32,
+                    message: e.to_string(),
+                })?;
+            } else if entry.header().entry_type().is_file() {
+                if let Some(parent) = out_path.parent() {
+                    std::fs::create_dir_all(parent).map_err(|e| OpsError::Os {
+                        code: e.raw_os_error().unwrap_or(0) as u32,
+                        message: e.to_string(),
+                    })?;
+                }
+                let mut out_file = std::fs::File::create(&out_path).map_err(|e| OpsError::Os {
+                    code: e.raw_os_error().unwrap_or(0) as u32,
+                    message: e.to_string(),
+                })?;
+                let copied =
+                    std::io::copy(&mut entry, &mut out_file).map_err(|e| OpsError::Os {
+                        code: e.raw_os_error().unwrap_or(0) as u32,
+                        message: e.to_string(),
+                    })?;
+                bytes_done = bytes_done.saturating_add(copied);
+                let bps = (bytes_done as f64 / start.elapsed().as_secs_f64().max(0.01)) as u64;
+                on_progress(TransferProgress {
+                    job_id,
+                    title: title.clone(),
+                    subtitle: safe_rel.to_string_lossy().into_owned(),
+                    progress: 0.5,
+                    bytes_per_sec: bps,
+                    finished: false,
+                });
+            }
+        }
+    } else {
+        let file = std::fs::File::open(&os_archive).map_err(|e| OpsError::Os {
+            code: e.raw_os_error().unwrap_or(0) as u32,
+            message: e.to_string(),
+        })?;
+        let mut archive = zip::ZipArchive::new(file).map_err(|e| OpsError::Os {
+            code: 0,
+            message: format!("ZIP extract failed: {e}"),
+        })?;
+        let total = archive.len().max(1);
+        let mut buf = vec![0u8; 256 * 1024];
+        for idx in 0..archive.len() {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(OpsError::Cancelled);
+            }
+            let mut entry = archive.by_index(idx).map_err(|e| OpsError::Os {
+                code: 0,
+                message: e.to_string(),
+            })?;
+            let safe_rel = sanitize_relative_path(entry.name())?;
+            if safe_rel.as_os_str().is_empty() {
+                continue;
+            }
+            let out_path = std::path::Path::new(&os_dest).join(&safe_rel);
+            if entry.is_dir() || entry.name().ends_with('/') {
+                std::fs::create_dir_all(&out_path).map_err(|e| OpsError::Os {
+                    code: e.raw_os_error().unwrap_or(0) as u32,
+                    message: e.to_string(),
+                })?;
+            } else {
+                if let Some(parent) = out_path.parent() {
+                    std::fs::create_dir_all(parent).map_err(|e| OpsError::Os {
+                        code: e.raw_os_error().unwrap_or(0) as u32,
+                        message: e.to_string(),
+                    })?;
+                }
+                let mut out_file = std::fs::File::create(&out_path).map_err(|e| OpsError::Os {
+                    code: e.raw_os_error().unwrap_or(0) as u32,
+                    message: e.to_string(),
+                })?;
+                loop {
+                    if cancel.load(Ordering::Relaxed) {
+                        return Err(OpsError::Cancelled);
+                    }
+                    let n = entry.read(&mut buf).map_err(|e| OpsError::Os {
+                        code: e.raw_os_error().unwrap_or(0) as u32,
+                        message: e.to_string(),
+                    })?;
+                    if n == 0 {
+                        break;
+                    }
+                    out_file.write_all(&buf[..n]).map_err(|e| OpsError::Os {
+                        code: e.raw_os_error().unwrap_or(0) as u32,
+                        message: e.to_string(),
+                    })?;
+                    bytes_done = bytes_done.saturating_add(n as u64);
+                }
+                let bps = (bytes_done as f64 / start.elapsed().as_secs_f64().max(0.01)) as u64;
+                on_progress(TransferProgress {
+                    job_id,
+                    title: title.clone(),
+                    subtitle: safe_rel.to_string_lossy().into_owned(),
+                    progress: ((idx + 1) as f32 / total as f32).clamp(0.05, 0.99),
+                    bytes_per_sec: bps,
+                    finished: false,
+                });
+            }
+        }
+    }
+
+    on_progress(TransferProgress {
+        job_id,
+        title,
+        subtitle: "Complete".to_owned(),
+        progress: 1.0,
+        bytes_per_sec: 0,
+        finished: true,
+    });
+    Ok(dest_dir.clone())
+}
+
+fn sanitize_relative_path(raw: &str) -> Result<std::path::PathBuf, OpsError> {
+    let normalized = raw.replace('\\', "/");
+    let mut out = std::path::PathBuf::new();
+    for part in normalized.split('/') {
+        if part.is_empty() || part == "." {
+            continue;
+        }
+        if part == ".." || part.contains(':') {
+            return Err(OpsError::InvalidPath(format!(
+                "Blocked unsafe archive path: {raw}"
+            )));
+        }
+        out.push(part);
+    }
+    Ok(out)
+}
+
+/// Compresses one or more files/folders into a ZIP archive asynchronously with `CycleGuard`
+/// and live throughput progress reporting.
+pub async fn compress_to_zip<F>(
+    job_id: u64,
+    sources: Vec<VfsPath>,
+    dest_zip: VfsPath,
+    cancel: CancellationToken,
+    on_progress: F,
+) -> Result<VfsPath, OpsError>
+where
+    F: Fn(TransferProgress) + Send + Sync + 'static,
+{
+    let atomic_cancel = Arc::new(AtomicBool::new(false));
+    let cancel_flag = Arc::clone(&atomic_cancel);
+    let cancel_token = cancel.clone();
+    let cancel_watcher = tokio::spawn(async move {
+        cancel_token.cancelled().await;
+        cancel_flag.store(true, Ordering::Relaxed);
+    });
+
+    let flag_blocking = Arc::clone(&atomic_cancel);
+    let res = tokio::task::spawn_blocking(move || {
+        compress_to_zip_sync(job_id, &sources, &dest_zip, &flag_blocking, &on_progress)
+    })
+    .await;
+
+    cancel_watcher.abort();
+
+    match res {
+        Ok(r) => r,
+        Err(e) => Err(OpsError::Os {
+            code: 0,
+            message: e.to_string(),
+        }),
+    }
+}
+
+fn compress_to_zip_sync<F>(
+    job_id: u64,
+    sources: &[VfsPath],
+    dest_zip: &VfsPath,
+    cancel: &AtomicBool,
+    on_progress: &F,
+) -> Result<VfsPath, OpsError>
+where
+    F: Fn(TransferProgress),
+{
+    let Some(parent) = dest_zip.parent() else {
+        return Err(OpsError::InvalidPath(dest_zip.as_canonical_string()));
+    };
+    let final_zip = resolve_conflict_path(&parent, dest_zip.file_name(), ConflictPolicy::KeepBoth)
+        .ok_or_else(|| OpsError::InvalidPath(dest_zip.as_canonical_string()))?;
+
+    let file =
+        std::fs::File::create(final_zip.to_platform_display(false)).map_err(|e| OpsError::Os {
+            code: e.raw_os_error().unwrap_or(0) as u32,
+            message: e.to_string(),
+        })?;
+    let mut writer = zip::ZipWriter::new(file);
+    let opts = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+
+    let title = format!("Compressing {}", final_zip.file_name());
+    let start = Instant::now();
+    let mut bytes_done = 0u64;
+    let mut guard = CycleGuard::new();
+    let total = sources.len().max(1);
+
+    for (idx, src) in sources.iter().enumerate() {
+        let base_name = src.file_name().to_owned();
+        zip_entry_recursive(
+            &mut writer,
+            opts,
+            src,
+            &base_name,
+            &mut guard,
+            cancel,
+            &mut |chunk, name| {
+                bytes_done = bytes_done.saturating_add(chunk);
+                let bps = (bytes_done as f64 / start.elapsed().as_secs_f64().max(0.01)) as u64;
+                on_progress(TransferProgress {
+                    job_id,
+                    title: title.clone(),
+                    subtitle: name.to_owned(),
+                    progress: ((idx as f32 + 0.5) / total as f32).clamp(0.05, 0.98),
+                    bytes_per_sec: bps,
+                    finished: false,
+                });
+            },
+        )?;
+    }
+
+    writer.finish().map_err(|e| OpsError::Os {
+        code: 0,
+        message: format!("ZIP finalize failed: {e}"),
+    })?;
+
+    on_progress(TransferProgress {
+        job_id,
+        title,
+        subtitle: "Complete".to_owned(),
+        progress: 1.0,
+        bytes_per_sec: 0,
+        finished: true,
+    });
+    Ok(final_zip)
+}
+
+fn zip_entry_recursive<W: std::io::Write + std::io::Seek, F>(
+    writer: &mut zip::ZipWriter<W>,
+    opts: zip::write::SimpleFileOptions,
+    src: &VfsPath,
+    rel_name: &str,
+    guard: &mut CycleGuard,
+    cancel: &AtomicBool,
+    on_chunk: &mut F,
+) -> Result<(), OpsError>
+where
+    F: FnMut(u64, &str),
+{
+    use std::io::{Read, Write};
+
+    if cancel.load(Ordering::Relaxed) {
+        return Err(OpsError::Cancelled);
+    }
+
+    if is_dir_platform(src) {
+        let fid = query_file_id_platform(src).unwrap_or(FileId::INVALID);
+        guard.enter(src, fid)?;
+        let dir_name = format!("{}/", rel_name.trim_end_matches('/'));
+        writer
+            .add_directory(&dir_name, opts)
+            .map_err(|e| OpsError::Os {
+                code: 0,
+                message: e.to_string(),
+            })?;
+        let snap = enumerate_dir_platform(src, cancel)?;
+        for i in 0..snap.len() {
+            if let Ok(idx) = u32::try_from(i) {
+                let child = snap.name(idx);
+                let child_src = src.join(child);
+                let child_rel = format!("{dir_name}{child}");
+                zip_entry_recursive(
+                    writer, opts, &child_src, &child_rel, guard, cancel, on_chunk,
+                )?;
+            }
+        }
+        Ok(())
+    } else {
+        writer
+            .start_file(rel_name, opts)
+            .map_err(|e| OpsError::Os {
+                code: 0,
+                message: e.to_string(),
+            })?;
+        let mut f =
+            std::fs::File::open(src.to_platform_display(false)).map_err(|e| OpsError::Os {
+                code: e.raw_os_error().unwrap_or(0) as u32,
+                message: e.to_string(),
+            })?;
+        let mut buf = vec![0u8; 256 * 1024];
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(OpsError::Cancelled);
+            }
+            let n = f.read(&mut buf).map_err(|e| OpsError::Os {
+                code: e.raw_os_error().unwrap_or(0) as u32,
+                message: e.to_string(),
+            })?;
+            if n == 0 {
+                break;
+            }
+            writer.write_all(&buf[..n]).map_err(|e| OpsError::Os {
+                code: e.raw_os_error().unwrap_or(0) as u32,
+                message: e.to_string(),
+            })?;
+            on_chunk(n as u64, rel_name);
+        }
+        Ok(())
+    }
+}
+
+/// Reads up to 16 KiB of a text/code file safely off the UI thread (zero COM handlers, MotW-safe),
+/// supporting both local files and entries inside browsable archives.
 pub async fn read_text_preview(path: VfsPath) -> Option<String> {
     tokio::task::spawn_blocking(move || {
-        let bytes = read_head_platform(&path, 4096).ok()?;
+        let bytes = if path.is_archive() {
+            core_vfs::read_archive_entry_head_sync(&path, 16_384).ok()?
+        } else {
+            read_head_platform(&path, 16_384).ok()?
+        };
         if bytes.is_empty() || bytes.contains(&0) {
             return None;
         }
@@ -843,6 +1366,73 @@ fn open_properties_platform(p: &VfsPath) -> Result<(), OpsError> {
     #[cfg(not(target_os = "macos"))]
     {
         let _ = p;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn batch_rename_handles_swaps_and_wal_undo_redo() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let tmp = tempfile::tempdir()?;
+        let a = tmp.path().join("a.txt");
+        let b = tmp.path().join("b.txt");
+        std::fs::write(&a, b"alpha")?;
+        std::fs::write(&b, b"beta")?;
+
+        let va = VfsPath::from_raw(&a.to_string_lossy());
+        let vb = VfsPath::from_raw(&b.to_string_lossy());
+
+        // Swap a.txt <-> b.txt (would collide in naive rename!)
+        let committed =
+            batch_rename_items(vec![(va.clone(), vb.clone()), (vb.clone(), va.clone())]).await?;
+        assert_eq!(committed.len(), 2);
+        assert_eq!(std::fs::read(&a)?, b"beta");
+        assert_eq!(std::fs::read(&b)?, b"alpha");
+
+        // WAL undo restores exact contents
+        let mut wal = UndoJournal::new();
+        wal.record(WalEntry::BatchRename { pairs: committed });
+        let undo_entry = wal.pop_undo()?;
+        let _ = execute_wal_undo(undo_entry).await?;
+        assert_eq!(std::fs::read(&a)?, b"alpha");
+        assert_eq!(std::fs::read(&b)?, b"beta");
+
+        // WAL redo re-applies swap
+        let redo_entry = wal.pop_redo()?;
+        let _ = execute_wal_redo(redo_entry).await?;
+        assert_eq!(std::fs::read(&a)?, b"beta");
+        assert_eq!(std::fs::read(&b)?, b"alpha");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn compress_and_extract_zip_round_trip() -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::tempdir()?;
+        let src_dir = tmp.path().join("project");
+        std::fs::create_dir(&src_dir)?;
+        std::fs::write(src_dir.join("hello.txt"), b"hello foliotrait")?;
+
+        let zip_out = VfsPath::from_raw(&tmp.path().join("project.zip").to_string_lossy());
+        let created = compress_to_zip(
+            1,
+            vec![VfsPath::from_raw(&src_dir.to_string_lossy())],
+            zip_out,
+            CancellationToken::new(),
+            |_| {},
+        )
+        .await?;
+        assert!(std::path::Path::new(&created.to_platform_display(false)).exists());
+
+        let extract_dir = VfsPath::from_raw(&tmp.path().join("extracted").to_string_lossy());
+        let _ = extract_archive(2, created, extract_dir, CancellationToken::new(), |_| {}).await?;
+        assert_eq!(
+            std::fs::read(tmp.path().join("extracted/project/hello.txt"))?,
+            b"hello foliotrait"
+        );
         Ok(())
     }
 }

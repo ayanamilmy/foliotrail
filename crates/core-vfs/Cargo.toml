@@ -10,9 +10,15 @@ workspace = true
 
 [dependencies]
 core-model.workspace = true
+flate2.workspace = true
+tar.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
+zip.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 os-win.workspace = true

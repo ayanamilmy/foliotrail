@@ -82,6 +82,28 @@ impl VfsPath {
             };
         }
 
+        // Archive virtual path (e.g. "archive:///Users/alice/demo.zip!/src/main.rs")
+        if let Some(rest) = normalized.strip_prefix("archive://") {
+            let (archive_part, inner_part) = if let Some(idx) = rest.find("!/") {
+                (&rest[..idx], &rest[idx + 2..])
+            } else if let Some(stripped_bang) = rest.strip_suffix('!') {
+                (stripped_bang, "")
+            } else {
+                (rest, "")
+            };
+            let host = Self::from_raw(archive_part);
+            let segments = inner_part
+                .split('/')
+                .filter(|s| !s.is_empty() && *s != ".")
+                .map(str::to_owned)
+                .collect();
+            return Self {
+                scheme: VfsScheme::Archive,
+                root: format!("archive://{}!", host.as_canonical_string()),
+                segments,
+            };
+        }
+
         // Virtual root (e.g. "virtual://drives")
         if let Some(rest) = normalized.strip_prefix("virtual://") {
             let segments = rest
@@ -118,6 +140,27 @@ impl VfsPath {
         }
     }
 
+    /// Creates a virtual archive root path for browsing inside an archive file as a folder.
+    pub fn archive_root(archive_file: &Self) -> Self {
+        Self {
+            scheme: VfsScheme::Archive,
+            root: format!("archive://{}!", archive_file.as_canonical_string()),
+            segments: Vec::new(),
+        }
+    }
+
+    /// Returns `true` when `name` has a supported browsable archive extension.
+    pub fn is_supported_archive_name(name: &str) -> bool {
+        let lower = name.to_ascii_lowercase();
+        lower.ends_with(".zip")
+            || lower.ends_with(".jar")
+            || lower.ends_with(".whl")
+            || lower.ends_with(".epub")
+            || lower.ends_with(".tar")
+            || lower.ends_with(".tgz")
+            || lower.ends_with(".tar.gz")
+    }
+
     pub fn scheme(&self) -> VfsScheme {
         self.scheme
     }
@@ -134,6 +177,31 @@ impl VfsPath {
         self.scheme == VfsScheme::Virtual
     }
 
+    pub fn is_archive(&self) -> bool {
+        self.scheme == VfsScheme::Archive
+    }
+
+    /// For an archive VFS path, returns the underlying host archive file path.
+    pub fn archive_host_path(&self) -> Option<Self> {
+        if self.scheme != VfsScheme::Archive {
+            return None;
+        }
+        let raw = self
+            .root
+            .strip_prefix("archive://")?
+            .strip_suffix('!')
+            .unwrap_or(&self.root);
+        Some(Self::from_raw(raw))
+    }
+
+    /// For an archive VFS path, returns the inner forward-slash relative path (`""` at archive root).
+    pub fn archive_inner_path(&self) -> Option<String> {
+        if self.scheme != VfsScheme::Archive {
+            return None;
+        }
+        Some(self.segments.join("/"))
+    }
+
     /// Returns a child path by appending a single exact segment (preserving trailing dots/spaces).
     pub fn join(&self, segment: &str) -> Self {
         let mut next = self.clone();
@@ -145,27 +213,62 @@ impl VfsPath {
 
     /// Returns the parent directory path, or `None` if already at root.
     pub fn parent(&self) -> Option<Self> {
-        if self.segments.is_empty() {
-            return None;
+        if !self.segments.is_empty() {
+            let mut parent = self.clone();
+            parent.segments.pop();
+            return Some(parent);
         }
-        let mut parent = self.clone();
-        parent.segments.pop();
-        Some(parent)
+        if self.scheme == VfsScheme::Archive {
+            return self.archive_host_path().and_then(|host| host.parent());
+        }
+        None
     }
 
     /// Returns the terminal segment name, or the root label if at root.
     pub fn file_name(&self) -> &str {
-        self.segments.last().map(String::as_str).unwrap_or_else(|| {
-            if self.root.is_empty() {
-                "/"
-            } else {
-                &self.root
+        if let Some(last) = self.segments.last() {
+            return last.as_str();
+        }
+        if self.scheme == VfsScheme::Archive {
+            if let Some(trimmed) = self
+                .root
+                .strip_prefix("archive://")
+                .and_then(|s| s.strip_suffix('!'))
+            {
+                if let Some(name) = trimmed.rsplit('/').next() {
+                    if !name.is_empty() {
+                        return name;
+                    }
+                }
             }
-        })
+        }
+        if self.root.is_empty() {
+            "/"
+        } else {
+            &self.root
+        }
     }
 
     /// Returns `(label, path)` breadcrumb pairs from root to this path.
     pub fn breadcrumbs(&self) -> Vec<(String, Self)> {
+        if self.scheme == VfsScheme::Archive {
+            if let Some(host) = self.archive_host_path() {
+                let mut out = host.parent().map(|p| p.breadcrumbs()).unwrap_or_default();
+                out.push((host.file_name().to_owned(), Self::archive_root(&host)));
+                for idx in 0..self.segments.len() {
+                    out.push((
+                        self.segments[idx].clone(),
+                        Self {
+                            scheme: VfsScheme::Archive,
+                            root: self.root.clone(),
+                            segments: self.segments[..=idx].to_vec(),
+                        },
+                    ));
+                }
+                return out;
+            }
+        }
+
         let mut out = Vec::with_capacity(self.segments.len() + 1);
         let root_label = if self.root.is_empty() {
             "/".to_owned()
@@ -195,6 +298,13 @@ impl VfsPath {
 
     /// Canonical forward-slash string representation.
     pub fn as_canonical_string(&self) -> String {
+        if self.scheme == VfsScheme::Archive {
+            return if self.segments.is_empty() {
+                self.root.clone()
+            } else {
+                format!("{}/{}", self.root, self.segments.join("/"))
+            };
+        }
         if self.scheme == VfsScheme::Virtual {
             return format!("{}{}", self.root, self.segments.join("/"));
         }
@@ -214,7 +324,7 @@ impl VfsPath {
     /// Formats a native-looking display path for Windows (`\`) or POSIX (`/`).
     pub fn to_platform_display(&self, use_backslash: bool) -> String {
         let canonical = self.as_canonical_string();
-        if self.scheme == VfsScheme::Virtual {
+        if self.scheme == VfsScheme::Virtual || self.scheme == VfsScheme::Archive {
             return canonical;
         }
         if use_backslash {
@@ -269,5 +379,34 @@ mod tests {
             mac.parent().map(|p| p.file_name().to_owned()),
             Some("Documents".to_owned())
         );
+    }
+
+    #[test]
+    fn archive_paths_support_breadcrumbs_join_and_parent_exit() {
+        let host = VfsPath::from_raw("/Users/alice/Downloads/release.zip");
+        let root = VfsPath::archive_root(&host);
+        assert!(root.is_archive());
+        assert_eq!(root.file_name(), "release.zip");
+        assert_eq!(root.archive_host_path(), Some(host.clone()));
+        assert_eq!(root.archive_inner_path(), Some(String::new()));
+        assert_eq!(
+            root.parent().map(|p| p.as_canonical_string()),
+            Some("/Users/alice/Downloads".to_owned())
+        );
+
+        let nested = root.join("src").join("main.rs");
+        assert_eq!(
+            nested.as_canonical_string(),
+            "archive:///Users/alice/Downloads/release.zip!/src/main.rs"
+        );
+        let parsed = VfsPath::from_raw(&nested.as_canonical_string());
+        assert_eq!(parsed, nested);
+        assert_eq!(parsed.archive_inner_path(), Some("src/main.rs".to_owned()));
+        assert_eq!(parsed.parent(), Some(root.join("src")));
+
+        let crumbs = nested.breadcrumbs();
+        assert_eq!(crumbs.last().map(|c| c.0.as_str()), Some("main.rs"));
+        assert!(crumbs.iter().any(|c| c.0 == "release.zip" && c.1 == root));
+        assert!(crumbs.iter().any(|c| c.0 == "Downloads"));
     }
 }

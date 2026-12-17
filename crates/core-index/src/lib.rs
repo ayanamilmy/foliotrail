@@ -18,6 +18,10 @@ use core_ops::CycleGuard;
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 
+pub mod git;
+
+pub use git::{inspect_git_repo_async, GitFileStatus, GitRepoStatus};
+
 #[derive(Debug, Error)]
 pub enum IndexError {
     #[error("search backend unavailable: {0}")]
@@ -115,13 +119,50 @@ pub async fn search_async(
             });
         }
 
-        // 1b. macOS Spotlight (`mdfind`) fast path (`AGENTS.md` §4.2)
+        // 1b. macOS Hybrid Search: fast local BFS in current directory + Spotlight (`mdfind`)
         #[cfg(target_os = "macos")]
-        if let Some(hits) = query_macos_spotlight(&trimmed, query.root.as_ref(), limit) {
-            return Ok(SearchResponse {
-                backend: SearchBackendKind::Spotlight,
-                hits,
-            });
+        {
+            let mut merged: Vec<SearchHit> = Vec::new();
+            let mut seen = std::collections::HashSet::new();
+
+            if let Some(root) = query
+                .root
+                .as_ref()
+                .filter(|p| !p.is_virtual() && !p.is_archive())
+            {
+                if let Ok(local_hits) = scan_bfs_sync(root, &trimmed, limit, 5_000, &flag_blocking)
+                {
+                    for hit in local_hits {
+                        if seen.insert(hit.path.as_canonical_string()) {
+                            merged.push(hit);
+                        }
+                    }
+                }
+            }
+
+            if !flag_blocking.load(Ordering::Relaxed) {
+                if let Some(spot_hits) = query_macos_spotlight(&trimmed, query.root.as_ref(), limit)
+                {
+                    for hit in spot_hits {
+                        if seen.insert(hit.path.as_canonical_string()) {
+                            merged.push(hit);
+                        }
+                    }
+                }
+            }
+
+            if !merged.is_empty() {
+                merged.sort_by(|a, b| {
+                    b.score
+                        .cmp(&a.score)
+                        .then_with(|| a.path.file_name().cmp(b.path.file_name()))
+                });
+                merged.truncate(limit);
+                return Ok(SearchResponse {
+                    backend: SearchBackendKind::Spotlight,
+                    hits: merged,
+                });
+            }
         }
 
         // 2. Built-in cancellable breadth-first fast scan fallback
@@ -196,7 +237,7 @@ pub fn detect_preferred_backend() -> SearchBackendKind {
     }
     #[cfg(target_os = "macos")]
     {
-        return SearchBackendKind::Spotlight;
+        SearchBackendKind::Spotlight
     }
     #[cfg(not(target_os = "macos"))]
     SearchBackendKind::BuiltInFastScan
@@ -245,8 +286,8 @@ fn scan_bfs_sync(
             let kind = snap.kind(idx);
             let full = dir.join(name);
 
-            if name_lower.contains(&pattern_lower) {
-                let score = score_match(name, pattern).saturating_sub(depth * 10);
+            if let Some(base_score) = fuzzy_score(name_lower, &pattern_lower) {
+                let score = base_score.saturating_sub(depth * 10);
                 hits.push(SearchHit {
                     path: full.clone(),
                     is_dir: kind.is_dir_like(),
@@ -316,19 +357,51 @@ fn compute_single_folder_size(
     Some(total_bytes)
 }
 
-/// Scores filename relevance: exact > prefix > substring.
+/// Scores filename relevance: exact > prefix > substring > fuzzy subsequence.
 pub fn score_match(name: &str, query: &str) -> u32 {
     let nl = name.to_lowercase();
     let ql = query.to_lowercase();
-    if nl == ql {
-        1000
-    } else if nl.starts_with(&ql) {
-        700
-    } else if nl.contains(&ql) {
-        400
-    } else {
-        100
+    fuzzy_score(&nl, &ql).unwrap_or(100)
+}
+
+/// Returns `Some(score)` when `query_lower` matches `name_lower` (exact, prefix, substring, or fuzzy subsequence).
+pub fn fuzzy_score(name_lower: &str, query_lower: &str) -> Option<u32> {
+    if query_lower.is_empty() {
+        return Some(100);
     }
+    if name_lower == query_lower {
+        return Some(1000);
+    }
+    if name_lower.starts_with(query_lower) {
+        return Some(750);
+    }
+    if name_lower.contains(query_lower) {
+        return Some(500);
+    }
+    // Fuzzy subsequence check (e.g. "mwc" matches "mainwindowcontroller.swift")
+    let mut q_chars = query_lower.chars();
+    let mut current = q_chars.next()?;
+    let mut consecutive = 0u32;
+    let mut bonus = 0u32;
+    let mut prev_matched = false;
+    for ch in name_lower.chars() {
+        if ch == current {
+            if prev_matched {
+                consecutive = consecutive.saturating_add(1);
+                bonus = bonus.saturating_add(15 * consecutive.min(4));
+            }
+            prev_matched = true;
+            if let Some(next) = q_chars.next() {
+                current = next;
+            } else {
+                return Some(220u32.saturating_add(bonus).min(450));
+            }
+        } else {
+            prev_matched = false;
+            consecutive = 0;
+        }
+    }
+    None
 }
 
 #[cfg(windows)]

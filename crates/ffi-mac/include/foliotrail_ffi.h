@@ -37,6 +37,20 @@ bool ft_engine_dispatch_json(FtEngine *engine, const char *action_json_utf8);
 /// Caller MUST free the returned pointer with `ft_string_free`.
 char *ft_engine_view_model_json(FtEngine *engine);
 
+/// Returns a delta-encoded UTF-8 JSON snapshot of the immutable `ViewModel`.
+/// When `known_left_rev` / `known_right_rev` matches the engine's current pane row revision,
+/// that pane omits `rows` (`null`) for sub-millisecond selection/focus updates on 100k+ folders.
+/// Caller MUST free the returned pointer with `ft_string_free`.
+char *ft_engine_view_model_delta_json(
+    FtEngine *engine,
+    uint64_t known_left_rev,
+    uint64_t known_right_rev
+);
+
+/// Lists immediate subdirectories of `path_utf8` (local or archive) as JSON `[{"name","path"}]`
+/// for breadcrumb sibling dropdown chevrons. Caller MUST free with `ft_string_free`.
+char *ft_list_subdirs_json(const char *path_utf8);
+
 /// Returns a newly allocated UTF-8 JSON snapshot of `ui-tokens` (`ThemeTokens`)
 /// for Dark (`dark_mode == true`) or Light (`dark_mode == false`) mode.
 /// Caller MUST free the returned pointer with `ft_string_free`.

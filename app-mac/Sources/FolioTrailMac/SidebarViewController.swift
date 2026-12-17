@@ -1,6 +1,8 @@
 import AppKit
 
 /// Vibrant macOS sidebar (`NSVisualEffectView.Material.sidebar`) driven exclusively by Rust `ui-tokens`.
+/// Supports left-click navigate, middle-click / ⌘-click open in new tab, right-click context menu
+/// (Open in New Tab, Terminal, Unpin, Safe Eject), and native Drag & Drop onto any folder/volume!
 @MainActor
 final class SidebarViewController: NSViewController {
     private let effectView = NSVisualEffectView()
@@ -12,6 +14,11 @@ final class SidebarViewController: NSViewController {
     private var tokens: ThemeTokensDTO?
 
     var onSelectPath: ((String) -> Void)?
+    var onOpenInNewTab: ((String) -> Void)?
+    var onOpenTerminal: ((String) -> Void)?
+    var onUnpinPath: ((String) -> Void)?
+    var onEjectVolume: ((String) -> Void)?
+    var onDropFiles: ((String, [String], Bool) -> Void)?
 
     override func loadView() {
         effectView.material = .sidebar
@@ -66,9 +73,9 @@ final class SidebarViewController: NSViewController {
         }
 
         let sections: [(key: String, title: String)] = [
-            ("pinned", "QUICK ACCESS"),
-            ("drives", "VOLUMES & DRIVES"),
-            ("network", "CLOUD & NETWORK"),
+            ("pinned", L10n.t("个人收藏", "FAVORITES")),
+            ("drives", L10n.t("卷宗与磁盘", "VOLUMES & DRIVES")),
+            ("network", L10n.t("云盘与位置", "CLOUD & LOCATIONS")),
         ]
 
         for sec in sections {
@@ -94,10 +101,19 @@ final class SidebarViewController: NSViewController {
                 let row = SidebarItemButton(
                     item: item,
                     selected: item.path.caseInsensitiveCompare(activePath) == .orderedSame,
-                    tokens: tokens
-                ) { [weak self] path in
-                    self?.onSelectPath?(path)
-                }
+                    tokens: tokens,
+                    onClick: { [weak self] path, newTab in
+                        if newTab {
+                            self?.onOpenInNewTab?(path)
+                        } else {
+                            self?.onSelectPath?(path)
+                        }
+                    },
+                    onOpenTerminal: { [weak self] path in self?.onOpenTerminal?(path) },
+                    onUnpin: { [weak self] path in self?.onUnpinPath?(path) },
+                    onEject: { [weak self] path in self?.onEjectVolume?(path) },
+                    onDrop: { [weak self] target, urls, copy in self?.onDropFiles?(target, urls, copy) }
+                )
                 stackView.addArrangedSubview(row)
                 row.widthAnchor.constraint(equalTo: stackView.widthAnchor, constant: -16).isActive = true
             }
@@ -111,24 +127,46 @@ private final class FlippedContainerView: NSView {
 
 @MainActor
 private final class SidebarItemButton: NSView {
-    private let path: String
-    private let onClick: (String) -> Void
+    private let item: SidebarDTO
+    private let onClick: (String, Bool) -> Void
+    private let onOpenTerminal: (String) -> Void
+    private let onUnpin: (String) -> Void
+    private let onEject: (String) -> Void
+    private let onDrop: (String, [String], Bool) -> Void
     private var hovered = false
+    private var dropTargeted = false
     private let selected: Bool
     private let tokens: ThemeTokensDTO
     private var tracking: NSTrackingArea?
 
-    init(item: SidebarDTO, selected: Bool, tokens: ThemeTokensDTO, onClick: @escaping (String) -> Void) {
-        self.path = item.path
+    init(
+        item: SidebarDTO,
+        selected: Bool,
+        tokens: ThemeTokensDTO,
+        onClick: @escaping (String, Bool) -> Void,
+        onOpenTerminal: @escaping (String) -> Void,
+        onUnpin: @escaping (String) -> Void,
+        onEject: @escaping (String) -> Void,
+        onDrop: @escaping (String, [String], Bool) -> Void
+    ) {
+        self.item = item
         self.selected = selected
         self.tokens = tokens
         self.onClick = onClick
+        self.onOpenTerminal = onOpenTerminal
+        self.onUnpin = onUnpin
+        self.onEject = onEject
+        self.onDrop = onDrop
         super.init(frame: .zero)
 
         wantsLayer = true
         layer?.cornerRadius = tokens.radius_sm
         translatesAutoresizingMaskIntoConstraints = false
         alphaValue = item.online ? 1.0 : 0.48
+
+        if !item.path.hasPrefix("virtual://") {
+            registerForDraggedTypes([.fileURL])
+        }
 
         let iconView = NSImageView()
         let symName = FolioFormatters.sidebarSymbol(for: item.icon)
@@ -139,7 +177,8 @@ private final class SidebarItemButton: NSView {
         }
         iconView.translatesAutoresizingMaskIntoConstraints = false
 
-        let label = NSTextField(labelWithString: item.label)
+        let displayLabel = L10n.sidebarLabel(item.label)
+        let label = NSTextField(labelWithString: displayLabel)
         label.font = NSFont.systemFont(ofSize: 12.5, weight: selected ? .medium : .regular)
         label.textColor = tokens.text_primary.nsColor
         label.lineBreakMode = .byTruncatingTail
@@ -209,11 +248,43 @@ private final class SidebarItemButton: NSView {
         }
 
         heightAnchor.constraint(equalToConstant: height).isActive = true
+        self.menu = buildContextMenu()
         updateBackground()
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
+
+    private func buildContextMenu() -> NSMenu {
+        let menu = NSMenu()
+        let newTab = NSMenuItem(title: L10n.t("在新标签页中打开", "Open in New Tab"), action: #selector(actNewTab), keyEquivalent: "")
+        newTab.target = self
+        menu.addItem(newTab)
+
+        if !item.path.hasPrefix("virtual://") {
+            let term = NSMenuItem(title: L10n.t("在终端中打开", "Open in Terminal"), action: #selector(actTerminal), keyEquivalent: "")
+            term.target = self
+            menu.addItem(term)
+        }
+        if item.is_custom_pin {
+            menu.addItem(.separator())
+            let unpin = NSMenuItem(title: L10n.t("从边栏取消固定", "Unpin from Sidebar"), action: #selector(actUnpin), keyEquivalent: "")
+            unpin.target = self
+            menu.addItem(unpin)
+        }
+        if item.icon == "removabledrive" {
+            menu.addItem(.separator())
+            let eject = NSMenuItem(title: L10n.t("安全推出“\(item.label)”", "Safely Eject \"\(item.label)\""), action: #selector(actEject), keyEquivalent: "")
+            eject.target = self
+            menu.addItem(eject)
+        }
+        return menu
+    }
+
+    @objc private func actNewTab() { onClick(item.path, true) }
+    @objc private func actTerminal() { onOpenTerminal(item.path) }
+    @objc private func actUnpin() { onUnpin(item.path) }
+    @objc private func actEject() { onEject(item.path) }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -239,16 +310,61 @@ private final class SidebarItemButton: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        onClick(path)
+        let openInNewTab = event.modifierFlags.contains(.command)
+        onClick(item.path, openInNewTab)
+    }
+
+    override func otherMouseDown(with event: NSEvent) {
+        if event.buttonNumber == 2 {
+            onClick(item.path, true)
+            return
+        }
+        super.otherMouseDown(with: event)
+    }
+
+    // MARK: - Drag & Drop Target
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        dropTargeted = true
+        updateBackground()
+        return NSEvent.modifierFlags.contains(.option) ? .copy : .move
+    }
+
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+        dropTargeted = false
+        updateBackground()
+    }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        dropTargeted = false
+        updateBackground()
+        guard let urls = sender.draggingPasteboard.readObjects(
+            forClasses: [NSURL.self],
+            options: [.urlReadingFileURLsOnly: true]
+        ) as? [URL], !urls.isEmpty else {
+            return false
+        }
+        let paths = urls.map(\.path).filter { $0 != item.path }
+        guard !paths.isEmpty else { return false }
+        let isCopy = NSEvent.modifierFlags.contains(.option)
+        onDrop(item.path, paths, isCopy)
+        return true
     }
 
     private func updateBackground() {
-        if selected {
-            layer?.backgroundColor = tokens.surface_selected.nsColor.cgColor
-        } else if hovered {
-            layer?.backgroundColor = tokens.surface_hover.nsColor.cgColor
+        if dropTargeted {
+            layer?.backgroundColor = tokens.accent_primary.withAlpha(0.28).cgColor
+            layer?.borderWidth = 1
+            layer?.borderColor = tokens.accent_primary.nsColor.cgColor
         } else {
-            layer?.backgroundColor = NSColor.clear.cgColor
+            layer?.borderWidth = 0
+            if selected {
+                layer?.backgroundColor = tokens.surface_selected.nsColor.cgColor
+            } else if hovered {
+                layer?.backgroundColor = tokens.surface_hover.nsColor.cgColor
+            } else {
+                layer?.backgroundColor = NSColor.clear.cgColor
+            }
         }
     }
 }

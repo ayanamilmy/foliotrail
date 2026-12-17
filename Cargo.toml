@@ -52,6 +52,9 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 windows = "0.58"
 windows-core = "0.58"
 tempfile = "3.14"
+zip = { version = "2.2", default-features = false, features = ["deflate"] }
+tar = "0.4"
+flate2 = "1.0"
 
 core-model = { path = "crates/core-model" }
 core-state = { path = "crates/core-state" }

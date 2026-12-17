@@ -28,6 +28,11 @@ let package = Package(
                 .linkedFramework("AppKit"),
                 .linkedFramework("Foundation"),
                 .linkedFramework("Security"),
+                .linkedFramework("QuickLookThumbnailing"),
+                .linkedFramework("Quartz"),
+                .linkedFramework("PDFKit"),
+                .linkedFramework("AVFoundation"),
+                .linkedFramework("UniformTypeIdentifiers"),
             ]
         ),
     ]

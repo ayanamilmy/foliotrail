@@ -2090,14 +2090,22 @@ impl AppState {
             } else {
                 tab.path.join(name)
             };
-            Some((kind, target))
+            let enter_archive = !tab.path.is_archive()
+                && !tab.path.is_virtual()
+                && kind == EntryKind::File
+                && VfsPath::is_supported_archive_name(name);
+            Some((kind, target, enter_archive))
         });
 
         match maybe_target {
-            Some((kind, target)) if kind.is_dir_like() => {
+            Some((kind, target, _)) if kind.is_dir_like() => {
                 self.dispatch(Action::Navigate { pane, path: target })
             }
-            Some((_, target)) => vec![Effect::OpenFile { path: target }],
+            Some((_, target, true)) => self.dispatch(Action::Navigate {
+                pane,
+                path: VfsPath::archive_root(&target),
+            }),
+            Some((_, target, false)) => vec![Effect::OpenFile { path: target }],
             None => Vec::new(),
         }
     }

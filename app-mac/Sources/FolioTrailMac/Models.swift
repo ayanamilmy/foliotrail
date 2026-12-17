@@ -50,7 +50,72 @@ struct ThemeTokensDTO: Decodable {
     let sidebar_default_width: CGFloat
 }
 
-struct ViewModelDTO: Decodable {
+struct GitPaneDTO: Decodable {
+    let branch: String
+    let ahead: UInt32
+    let behind: UInt32
+    let dirty_count: Int
+    let repo_root: String
+}
+
+struct RawViewModelDTO: Decodable {
+    let left: RawPaneDTO
+    let right: RawPaneDTO?
+    let active_pane: String
+    let dark_mode: Bool
+    let density: String
+    let row_height: CGFloat
+    let view_mode: String
+    let sidebar_visible: Bool
+    let sidebar_width: CGFloat
+    let sidebar_entries: [SidebarDTO]
+    let preview_pane_open: Bool
+    let preview_snippet: PreviewSnippetDTO?
+    let toast: ToastDTO?
+    let focus: String
+    let address_edit: String?
+    let inline_rename: InlineRenameDTO?
+    let command_palette: CommandPaletteDTO?
+    let transfer_jobs: [TransferJobDTO]
+    let transfer_drawer_open: Bool
+    let can_undo: Bool
+    let can_redo: Bool
+    let undo_label: String?
+    let redo_label: String?
+}
+
+struct RawPaneDTO: Decodable {
+    let id: String
+    let active: Bool
+    let rows_revision: UInt64
+    let tabs: [TabChipDTO]
+    let path: String
+    let breadcrumbs: [BreadcrumbDTO]
+    let sort_key: String
+    let sort_asc: Bool
+    let filter_query: String
+    let show_hidden: Bool
+    let is_archive: Bool
+    let loading: Bool
+    let error: String?
+    let total_items: Int
+    let visible_items: Int
+    let selected_count: Int
+    let selected_bytes: UInt64
+    let volume_free_bytes: UInt64?
+    let can_go_back: Bool
+    let can_go_forward: Bool
+    let can_go_up: Bool
+    let back_history: [String]
+    let forward_history: [String]
+    let git: GitPaneDTO?
+    let selected_rows: [Int]
+    let focused_row: Int?
+    let cut_rows: [Int]
+    let rows: [RowDTO]?
+}
+
+struct ViewModelDTO {
     let left: PaneDTO
     let right: PaneDTO?
     let active_pane: String
@@ -70,6 +135,10 @@ struct ViewModelDTO: Decodable {
     let command_palette: CommandPaletteDTO?
     let transfer_jobs: [TransferJobDTO]
     let transfer_drawer_open: Bool
+    let can_undo: Bool
+    let can_redo: Bool
+    let undo_label: String?
+    let redo_label: String?
 
     var activePaneDTO: PaneDTO {
         if active_pane == "right", let r = right {
@@ -79,15 +148,19 @@ struct ViewModelDTO: Decodable {
     }
 }
 
-struct PaneDTO: Decodable {
+struct PaneDTO {
     let id: String
     let active: Bool
+    let rows_revision: UInt64
+    let rows_changed: Bool
     let tabs: [TabChipDTO]
     let path: String
     let breadcrumbs: [BreadcrumbDTO]
     let sort_key: String
     let sort_asc: Bool
     let filter_query: String
+    let show_hidden: Bool
+    let is_archive: Bool
     let loading: Bool
     let error: String?
     let total_items: Int
@@ -98,7 +171,57 @@ struct PaneDTO: Decodable {
     let can_go_back: Bool
     let can_go_forward: Bool
     let can_go_up: Bool
+    let back_history: [String]
+    let forward_history: [String]
+    let git: GitPaneDTO?
+    let selected_set: Set<Int>
+    let focused_row: Int?
+    let cut_set: Set<Int>
     let rows: [RowDTO]
+
+    func isSelected(_ row: Int) -> Bool {
+        selected_set.contains(row)
+    }
+
+    func isFocused(_ row: Int) -> Bool {
+        focused_row == row
+    }
+
+    func isCut(_ row: Int) -> Bool {
+        cut_set.contains(row)
+    }
+
+    var focusedItem: RowDTO? {
+        if let idx = focused_row, idx >= 0, idx < rows.count {
+            return rows[idx]
+        }
+        if let firstSel = selected_set.min(), firstSel >= 0, firstSel < rows.count {
+            return rows[firstSel]
+        }
+        return nil
+    }
+
+    var selectedItems: [RowDTO] {
+        selected_set.sorted().compactMap { idx in
+            (idx >= 0 && idx < rows.count) ? rows[idx] : nil
+        }
+    }
+
+    func fullPath(for row: RowDTO) -> String {
+        if is_archive {
+            if path.hasSuffix("!") {
+                return path + "/" + row.name
+            }
+            return path + "/" + row.name
+        }
+        if path == "/" {
+            return "/" + row.name
+        }
+        if path.hasSuffix("/") {
+            return path + row.name
+        }
+        return path + "/" + row.name
+    }
 }
 
 struct TabChipDTO: Decodable {
@@ -113,15 +236,22 @@ struct BreadcrumbDTO: Decodable {
     let path: String
 }
 
+struct SubdirDTO: Decodable {
+    let name: String
+    let path: String
+}
+
 struct RowDTO: Decodable {
     let row_index: Int
     let name: String
     let extensionName: String
     let is_dir: Bool
+    let is_archive: Bool
     let size: UInt64
     let computed_folder_size: UInt64?
     let modified_ns: Int64
     let cloud_status: String
+    let git_status: String?
     let selected: Bool
     let focused: Bool
     let is_cut: Bool
@@ -129,7 +259,7 @@ struct RowDTO: Decodable {
     enum CodingKeys: String, CodingKey {
         case row_index, name
         case extensionName = "extension"
-        case is_dir, size, computed_folder_size, modified_ns, cloud_status, selected, focused, is_cut
+        case is_dir, is_archive, size, computed_folder_size, modified_ns, cloud_status, git_status, selected, focused, is_cut
     }
 }
 
@@ -140,6 +270,7 @@ struct SidebarDTO: Decodable {
     let icon: String
     let online: Bool
     let usage_ratio: Float?
+    let is_custom_pin: Bool
 }
 
 struct PreviewSnippetDTO: Decodable {
@@ -191,6 +322,22 @@ enum FolioFormatters {
         return df
     }()
 
+    static let imageExtensions: Set<String> = [
+        "png", "jpg", "jpeg", "webp", "gif", "heic", "heif", "tiff", "tif", "bmp", "ico", "icns", "svg", "avif",
+    ]
+    static let videoExtensions: Set<String> = [
+        "mp4", "mov", "m4v", "mkv", "webm", "avi",
+    ]
+    static let audioExtensions: Set<String> = [
+        "mp3", "wav", "m4a", "flac", "aac", "ogg", "aiff",
+    ]
+    static let codeExtensions: Set<String> = [
+        "rs", "swift", "py", "ts", "tsx", "js", "jsx", "c", "cpp", "cc", "h", "hpp", "m", "mm",
+        "go", "java", "kt", "rb", "php", "sh", "zsh", "bash", "json", "toml", "yaml", "yml",
+        "xml", "html", "css", "scss", "sql", "md", "markdown", "txt", "log", "env", "gitignore",
+        "dockerfile", "makefile", "lock", "csv", "ini", "conf",
+    ]
+
     static func formatBytes(_ bytes: UInt64) -> String {
         let units = ["B", "KB", "MB", "GB", "TB"]
         var value = Double(bytes)
@@ -211,10 +358,27 @@ enum FolioFormatters {
         return dateFormatter.string(from: Date(timeIntervalSince1970: seconds))
     }
 
+    @MainActor
     static func typeDescription(for row: RowDTO) -> String {
-        if row.is_dir { return "Folder" }
-        if row.extensionName.isEmpty { return "File" }
-        return "\(row.extensionName.uppercased()) File"
+        if row.is_dir { return L10n.t("文件夹", "Folder") }
+        if row.is_archive {
+            return L10n.t("\(row.extensionName.uppercased()) 压缩包", "\(row.extensionName.uppercased()) Archive")
+        }
+        if row.extensionName.isEmpty { return L10n.t("文件", "File") }
+        return L10n.t("\(row.extensionName.uppercased()) 文件", "\(row.extensionName.uppercased()) File")
+    }
+
+    static func supportsRichThumbnail(_ row: RowDTO) -> Bool {
+        guard !row.is_dir else { return false }
+        let ext = row.extensionName.lowercased()
+        return imageExtensions.contains(ext)
+            || videoExtensions.contains(ext)
+            || ext == "pdf"
+            || ext == "psd"
+            || ext == "ai"
+            || ext == "key"
+            || ext == "pages"
+            || ext == "numbers"
     }
 
     static func sfSymbol(for row: RowDTO, tokens: ThemeTokensDTO) -> (name: String, color: NSColor) {
@@ -222,30 +386,56 @@ enum FolioFormatters {
             return ("folder.fill", tokens.icon_folder.nsColor)
         }
         let ext = row.extensionName.lowercased()
-        switch ext {
-        case "rs", "swift", "py", "ts", "tsx", "js", "jsx", "c", "cpp", "h", "hpp", "go", "json", "toml", "yaml", "yml", "md":
+        if row.is_archive || ["zip", "7z", "tar", "gz", "tgz", "rar", "xz", "dmg", "jar", "whl"].contains(ext) {
+            return ("archivebox.fill", tokens.icon_archive.nsColor)
+        }
+        if codeExtensions.contains(ext) {
             return ("chevron.left.forwardslash.chevron.right", tokens.icon_code.nsColor)
-        case "png", "jpg", "jpeg", "webp", "gif", "heic", "svg", "mp4", "mov", "mkv", "mp3", "wav":
-            return ("photo", tokens.icon_media.nsColor)
-        case "zip", "7z", "tar", "gz", "rar", "xz", "dmg":
-            return ("archivebox", tokens.icon_archive.nsColor)
-        case "pdf":
-            return ("doc.richtext", tokens.icon_pdf.nsColor)
-        default:
-            return ("doc", tokens.text_secondary.nsColor)
+        }
+        if imageExtensions.contains(ext) {
+            return ("photo.fill", tokens.icon_media.nsColor)
+        }
+        if videoExtensions.contains(ext) {
+            return ("film.fill", tokens.icon_media.nsColor)
+        }
+        if audioExtensions.contains(ext) {
+            return ("music.note", tokens.icon_media.nsColor)
+        }
+        if ext == "pdf" {
+            return ("doc.richtext.fill", tokens.icon_pdf.nsColor)
+        }
+        if ext == "app" {
+            return ("app.fill", tokens.accent_primary.nsColor)
+        }
+        return ("doc", tokens.text_secondary.nsColor)
+    }
+
+    static func gitBadge(for status: String?, tokens: ThemeTokensDTO) -> (letter: String, color: NSColor)? {
+        guard let status else { return nil }
+        switch status {
+        case "modified": return ("M", tokens.status_warning.nsColor)
+        case "added": return ("A", tokens.status_success.nsColor)
+        case "untracked": return ("U", tokens.status_success.nsColor)
+        case "deleted": return ("D", tokens.status_danger.nsColor)
+        case "renamed": return ("R", tokens.accent_primary.nsColor)
+        case "conflict": return ("!", tokens.status_danger.nsColor)
+        case "ignored": return ("I", tokens.text_muted.nsColor)
+        default: return nil
         }
     }
 
     static func sidebarSymbol(for icon: String) -> String {
         switch icon {
-        case "home": return "house"
+        case "home": return "house.fill"
         case "desktop": return "desktopcomputer"
-        case "documents": return "doc.text"
-        case "downloads": return "arrow.down.circle"
-        case "removabledrive": return "externaldrive"
-        case "cloud": return "icloud"
-        case "network": return "network"
-        default: return "internaldrive"
+        case "documents": return "doc.text.fill"
+        case "downloads": return "arrow.down.circle.fill"
+        case "folder": return "folder.fill"
+        case "removabledrive": return "externaldrive.fill"
+        case "cloud": return "icloud.fill"
+        case "network": return "externaldrive.connected.to.line.below"
+        case "recyclebin": return "trash.fill"
+        default: return "internaldrive.fill"
         }
     }
 }

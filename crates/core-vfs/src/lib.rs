@@ -18,6 +18,10 @@ use core_model::{DirectorySnapshot, FileId, VfsPath};
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 
+mod archive;
+
+pub use archive::read_archive_entry_head_sync;
+
 /// Boxed future alias for object-safe async VFS methods.
 pub type VfsFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, VfsError>> + Send + 'a>>;
 
@@ -124,7 +128,11 @@ impl VfsBackend for LocalVfs {
 
             let atomic_for_blocking = Arc::clone(&atomic_cancel);
             let join_res = tokio::task::spawn_blocking(move || {
-                list_dir_platform_sync(&path_owned, &atomic_for_blocking)
+                if path_owned.is_archive() {
+                    archive::list_archive_dir_sync(&path_owned, &atomic_for_blocking)
+                } else {
+                    list_dir_platform_sync(&path_owned, &atomic_for_blocking)
+                }
             })
             .await;
 
@@ -303,7 +311,11 @@ fn list_dir_platform_sync(
             continue;
         };
         let kind = if meta.file_type().is_symlink() {
-            EntryKind::Symlink
+            if std::fs::metadata(entry.path()).is_ok_and(|target| target.is_dir()) {
+                EntryKind::Junction
+            } else {
+                EntryKind::Symlink
+            }
         } else if meta.is_dir() {
             EntryKind::Directory
         } else {

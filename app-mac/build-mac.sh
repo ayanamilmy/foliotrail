@@ -21,8 +21,23 @@ fi
 
 echo "==> [3/3] Packaging macOS bundle at $APP_BUNDLE..."
 rm -rf "$APP_BUNDLE"
-mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
+mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources" "$APP_BUNDLE/Contents/Frameworks"
 cp "$BIN_PATH" "$APP_BUNDLE/Contents/MacOS/FolioTrailMac"
+
+DYLIB_REF="$(otool -L "$APP_BUNDLE/Contents/MacOS/FolioTrailMac" | awk '/libfoliotrail_ffi\.dylib/{print $1; exit}')"
+if [[ -n "$DYLIB_REF" ]]; then
+  cp "$ROOT_DIR/target/release/libfoliotrail_ffi.dylib" "$APP_BUNDLE/Contents/Frameworks/libfoliotrail_ffi.dylib"
+  install_name_tool -id "@executable_path/../Frameworks/libfoliotrail_ffi.dylib" "$APP_BUNDLE/Contents/Frameworks/libfoliotrail_ffi.dylib"
+  install_name_tool -change "$DYLIB_REF" "@executable_path/../Frameworks/libfoliotrail_ffi.dylib" "$APP_BUNDLE/Contents/MacOS/FolioTrailMac"
+fi
+
+if [[ -f "$MAC_DIR/generate-icon.swift" ]] && command -v iconutil >/dev/null 2>&1; then
+  ICONSET_DIR="$ROOT_DIR/target/AppIcon.iconset"
+  rm -rf "$ICONSET_DIR"
+  swift "$MAC_DIR/generate-icon.swift" "$ICONSET_DIR"
+  iconutil -c icns "$ICONSET_DIR" -o "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
+  rm -rf "$ICONSET_DIR"
+fi
 
 cat > "$APP_BUNDLE/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -30,9 +45,16 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<'PLIST'
 <plist version="1.0">
 <dict>
   <key>CFBundleDevelopmentRegion</key>
-  <string>en</string>
+  <string>zh_CN</string>
+  <key>CFBundleLocalizations</key>
+  <array>
+    <string>zh_CN</string>
+    <string>en</string>
+  </array>
   <key>CFBundleExecutable</key>
   <string>FolioTrailMac</string>
+  <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
   <key>CFBundleIdentifier</key>
   <string>dev.foliotrail.mac</string>
   <key>CFBundleInfoDictionaryVersion</key>
@@ -56,5 +78,7 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<'PLIST'
 </dict>
 </plist>
 PLIST
+
+codesign --force --deep --sign - "$APP_BUNDLE"
 
 echo "Done! Launch with: open \"$APP_BUNDLE\""
