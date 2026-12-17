@@ -1,4 +1,4 @@
-name: FolioTrail CI (Windows + macOS)
+name: FolioTrail CI (Windows + macOS + Linux)
 
 on:
   push:
@@ -26,11 +26,20 @@ jobs:
         run: cargo test --workspace
       - name: Generate ui-gallery visual regression snapshots
         run: cargo run -p ui-gallery -- --out target/ui-snapshots
-      - name: Upload ui-gallery PNGs
-        uses: actions/upload-artifact@v4
-        with:
-          name: ui-gallery-snapshots
-          path: target/ui-snapshots/*.png
+      - name: Run isolated window regression
+        run: |
+          cargo build -p app-win -p shell-host-win -p elev-worker-win
+          python tests/torture/gui_windows.py target/debug/app-win.exe
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Test shared Rust modules
+        run: >
+          cargo test -p core-model -p core-state -p ui-tokens -p core-vfs
+          -p core-ops -p core-watch -p core-index -p core-media -p core-plugin
 
   macos:
     name: macOS 14 (Rust Core + ffi-mac C-ABI + Swift AppKit Shell)
