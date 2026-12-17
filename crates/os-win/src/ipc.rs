@@ -21,6 +21,7 @@ pub enum Request {
         path: PathBuf,
         edge: u32,
     },
+    Annotate(PathBuf),
     Ping,
     #[cfg(debug_assertions)]
     Delay,
@@ -29,6 +30,7 @@ pub enum Request {
 pub enum Reply {
     Ok,
     Error(String),
+    Annotation(i64),
     Commands(Vec<(String, String)>),
     Pixels {
         width: u32,

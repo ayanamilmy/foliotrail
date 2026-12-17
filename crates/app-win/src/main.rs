@@ -330,7 +330,22 @@ mod win_main {
                 let text = if image.is_some() {
                     Some(String::new())
                 } else {
-                    core_ops::read_text_preview(path.clone()).await
+                    let text = core_ops::read_text_preview(path.clone()).await;
+                    if std::env::var_os("FOLIOTRAIL_PREVIEW_WASM").is_some() {
+                        match os_win::ipc::shell(
+                            os_win::ipc::Request::Annotate(path.to_platform_display(true).into()),
+                            cancel.clone(),
+                        )
+                        .await
+                        {
+                            Ok(os_win::ipc::Reply::Annotation(value)) => {
+                                Some(format!("Plugin  {value}\n{}", text.unwrap_or_default()))
+                            }
+                            _ => text,
+                        }
+                    } else {
+                        text
+                    }
                 };
                 if !cancel.is_cancelled() {
                     let _ = tx.send(Action::SetPreviewSnippet(text.map(|text| PreviewSnippet {

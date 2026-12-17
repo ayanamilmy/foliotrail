@@ -10,3 +10,6 @@ workspace = true
 
 [dependencies]
 thiserror.workspace = true
+wasmi = {version="=0.46.0",default-features=false,features=["std"]}
+[dev-dependencies]
+wat="1"

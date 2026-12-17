@@ -38,6 +38,25 @@ fn handle(request: Request) -> Result<Reply, Box<dyn std::error::Error>> {
             })
         }
         #[cfg(windows)]
+        Request::Annotate(path) => {
+            use core_plugin::PluginCapability::{PreviewRenderer, ReadMetadata};
+            use std::io::Read;
+            let plugin = std::env::var_os("FOLIOTRAIL_PREVIEW_WASM")
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+                .ok_or_else(|| io::Error::other("plugin not configured"))?;
+            let mut bytes = Vec::new();
+            std::fs::File::open(plugin)?
+                .take(65537)
+                .read_to_end(&mut bytes)?;
+            let size = i64::try_from(path.symlink_metadata()?.len())?;
+            Ok(Reply::Annotation(core_plugin::annotation(
+                &bytes,
+                size,
+                &[ReadMetadata, PreviewRenderer],
+            )?))
+        }
+        #[cfg(windows)]
         Request::Menu(path) => context::query(&path, None),
         #[cfg(windows)]
         Request::Invoke { path, verb } => context::query(&path, Some(&verb)),
