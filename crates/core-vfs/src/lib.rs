@@ -164,6 +164,9 @@ impl VfsBackend for LocalVfs {
             let Some(parent) = from_owned.parent() else {
                 return Err(VfsError::InvalidPath(from_owned.as_canonical_string()));
             };
+            if !valid_leaf(&new_name_owned) {
+                return Err(VfsError::InvalidPath(new_name_owned));
+            }
             let to = parent.join(&new_name_owned);
             let to_clone = to.clone();
             let join_res =
@@ -376,14 +379,25 @@ fn query_file_id_platform_sync(path: &VfsPath) -> Result<FileId, VfsError> {
 
 #[cfg(not(windows))]
 fn rename_platform_sync(from: &VfsPath, to: &VfsPath) -> Result<(), VfsError> {
-    std::fs::rename(
-        from.to_platform_display(false),
-        to.to_platform_display(false),
-    )
-    .map_err(|e| VfsError::Os {
-        code: e.raw_os_error().unwrap_or(0) as u32,
-        message: e.to_string(),
-    })
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        use rustix::fs::{renameat_with, RenameFlags, CWD};
+        renameat_with(
+            CWD,
+            from.to_platform_display(false),
+            CWD,
+            to.to_platform_display(false),
+            RenameFlags::NOREPLACE,
+        )
+        .map_err(|e| VfsError::Os {
+            code: e.raw_os_error() as u32,
+            message: e.to_string(),
+        })
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    Err(VfsError::InvalidPath(format!(
+        "No exclusive rename support for {from} to {to}"
+    )))
 }
 
 #[cfg(not(windows))]
@@ -526,4 +540,39 @@ impl<B: VfsBackend> VfsBackend for StalledVfs<B> {
     fn open_default<'a>(&'a self, path: &'a VfsPath) -> VfsFuture<'a, ()> {
         self.inner.open_default(path)
     }
+}
+#[tokio::test]
+async fn rename_requires_a_leaf_and_no_replacement() -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path().join("nested");
+    std::fs::create_dir(&dir)?;
+    let src = dir.join("src");
+    std::fs::write(&src, b"original")?;
+    std::fs::write(dir.join("occupied"), b"other")?;
+    let path = VfsPath::from_raw(&src.to_string_lossy());
+    for name in [
+        "child/leaf",
+        "../escape",
+        "child\\leaf",
+        "occupied",
+        "src:stream",
+    ] {
+        let result = LocalVfs::new().rename(&path, name).await;
+        if name == "occupied" {
+            assert!(result.is_err())
+        } else {
+            assert!(matches!(result, Err(VfsError::InvalidPath(_))), "{name}")
+        }
+    }
+    assert_eq!(std::fs::read(src)?, b"original");
+    assert_eq!(std::fs::read(dir.join("occupied"))?, b"other");
+    Ok(())
+}
+
+pub fn valid_leaf(name: &str) -> bool {
+    !name.is_empty()
+        && !name.ends_with(['.', ' '])
+        && !name
+            .chars()
+            .any(|c| c.is_control() || "/\\:<>?*|\"".contains(c))
 }

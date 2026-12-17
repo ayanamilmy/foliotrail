@@ -15,3 +15,5 @@ tokio.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 os-win.workspace = true
+[target.'cfg(not(windows))'.dependencies]
+notify="8"

@@ -22,3 +22,5 @@ tempfile.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 os-win.workspace = true
+[target.'cfg(unix)'.dependencies]
+rustix={version="1",features=["fs"]}

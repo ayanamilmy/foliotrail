@@ -139,6 +139,8 @@ impl EventCoalescer {
 pub struct ActiveDirWatch {
     #[cfg(windows)]
     _os_watcher: Option<os_win::WinDirWatcher>,
+    #[cfg(not(windows))]
+    _os_watcher: Option<notify::RecommendedWatcher>,
     debounce_task: Option<tokio::task::JoinHandle<()>>,
 }
 
@@ -164,7 +166,6 @@ impl ActiveDirWatch {
         // Per AGENTS.md §4.4: never attach active OS watchers to UNC/SMB/network/virtual roots.
         if dir.scheme() != VfsScheme::Local {
             return Ok(Self {
-                #[cfg(windows)]
                 _os_watcher: None,
                 debounce_task: None,
             });
@@ -192,7 +193,37 @@ impl ActiveDirWatch {
             Some(w)
         };
         #[cfg(not(windows))]
-        let _ = raw_tx;
+        let os_watcher = {
+            use notify::Watcher;
+            let root = dir.clone();
+            let fail = |err: notify::Error| WatchError::WatchFailed {
+                path: dir.clone(),
+                reason: err.to_string(),
+            };
+            let mut watcher = notify::recommended_watcher(
+                move |event: notify::Result<notify::Event>| match event {
+                    Ok(ev) if matches!(ev.kind, notify::EventKind::Access(_)) => {}
+                    Ok(ev) if !ev.need_rescan() && !ev.paths.is_empty() => {
+                        for path in ev.paths {
+                            let _ = raw_tx.send(RawFsEvent::Modified(VfsPath::from_raw(
+                                &path.to_string_lossy(),
+                            )));
+                        }
+                    }
+                    _ => {
+                        let _ = raw_tx.send(RawFsEvent::Overflow(root.clone()));
+                    }
+                },
+            )
+            .map_err(fail)?;
+            watcher
+                .watch(
+                    std::path::Path::new(&dir.to_platform_display(false)),
+                    notify::RecursiveMode::NonRecursive,
+                )
+                .map_err(fail)?;
+            Some(watcher)
+        };
 
         let debounce_task = runtime.spawn(async move {
             let mut coalescer = EventCoalescer::new(window);
@@ -218,7 +249,6 @@ impl ActiveDirWatch {
         });
 
         Ok(Self {
-            #[cfg(windows)]
             _os_watcher: os_watcher,
             debounce_task: Some(debounce_task),
         })

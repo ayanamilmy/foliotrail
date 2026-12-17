@@ -167,6 +167,9 @@ fn split_stem_ext(name: &str) -> (&str, &str) {
 /// Creates a unique new folder (`New Folder`, `New Folder (2)`, ...) asynchronously.
 pub async fn create_unique_folder(parent: VfsPath, base_name: String) -> Result<Created, OpsError> {
     tokio::task::spawn_blocking(move || {
+        if !core_vfs::valid_leaf(&base_name) {
+            return Err(OpsError::InvalidPath(base_name));
+        }
         let target = resolve_conflict_path(&parent, &base_name, ConflictPolicy::KeepBoth)
             .ok_or_else(|| OpsError::InvalidPath(parent.as_canonical_string()))?;
         create_dir_platform(&target)?;
@@ -440,6 +443,15 @@ fn batch_rename_two_phase_sync(pairs: &[(VfsPath, VfsPath)]) -> Result<(), OpsEr
     use std::collections::HashSet;
 
     let sources: HashSet<VfsPath> = pairs.iter().map(|(f, _)| f.clone()).collect();
+    if sources.len() != pairs.len()
+        || pairs
+            .iter()
+            .any(|(_, to)| !core_vfs::valid_leaf(to.file_name()))
+    {
+        return Err(OpsError::InvalidPath(
+            "duplicate source or unsafe target".into(),
+        ));
+    }
     let mut seen_targets: HashSet<VfsPath> = HashSet::with_capacity(pairs.len());
     for (from, to) in pairs {
         if !path_exists(from) {
