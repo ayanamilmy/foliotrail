@@ -982,6 +982,10 @@ where
 }
 
 fn delete_recursive_platform(path: &VfsPath, guard: &mut CycleGuard) -> Result<(), OpsError> {
+    if path.parent().is_none() || path.segments().is_empty() {
+        return Err(OpsError::InvalidPath(path.to_string()));
+    }
+    receipt::check_path(path)?;
     if is_dir_platform(path) {
         let fid = query_file_id_platform(path).unwrap_or(FileId::INVALID);
         guard.enter(path, fid)?;

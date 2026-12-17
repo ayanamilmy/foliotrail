@@ -21,8 +21,8 @@ use windows::Win32::Storage::FileSystem::{
     MOVEFILE_COPY_ALLOWED, MOVEFILE_WRITE_THROUGH, OPEN_EXISTING,
 };
 use windows::Win32::UI::Shell::{
-    SHFileOperationW, ShellExecuteExW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI,
-    FOF_SILENT, FO_DELETE, SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW, SHFILEOPSTRUCTW,
+    SHFileOperationW, ShellExecuteExW, FOF_ALLOWUNDO, FOF_NOERRORUI, FOF_SILENT,
+    FOF_WANTNUKEWARNING, FO_DELETE, SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW, SHFILEOPSTRUCTW,
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOW;
 
@@ -281,7 +281,7 @@ pub fn trash_path_sync(path: &VfsPath) -> Result<(), WinOsError> {
         wFunc: FO_DELETE,
         pFrom: PCWSTR(double_null.as_ptr()),
         pTo: PCWSTR::null(),
-        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT).0 as u16,
+        fFlags: (FOF_ALLOWUNDO | FOF_WANTNUKEWARNING | FOF_NOERRORUI | FOF_SILENT).0 as u16,
         fAnyOperationsAborted: windows::Win32::Foundation::BOOL(0),
         hNameMappings: std::ptr::null_mut(),
         lpszProgressTitle: PCWSTR::null(),
@@ -289,7 +289,7 @@ pub fn trash_path_sync(path: &VfsPath) -> Result<(), WinOsError> {
 
     // SAFETY: `double_null` is double-NUL-terminated UTF-16 and outlives `SHFileOperationW`.
     let code = unsafe { SHFileOperationW(&mut op) };
-    if code != 0 {
+    if code != 0 || op.fAnyOperationsAborted.as_bool() {
         let processes = find_locking_processes(path).unwrap_or_default();
         if !processes.is_empty() {
             return Err(WinOsError::SharingViolation {

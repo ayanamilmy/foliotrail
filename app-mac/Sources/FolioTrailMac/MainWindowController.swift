@@ -1542,10 +1542,13 @@ final class MainWindowController: NSWindowController, NSTextFieldDelegate, NSSea
             "此操作无法撤销。如需安全删除，请使用 ⌘Backspace 移到废纸篓。",
             "This cannot be undone. Use ⌘Backspace to move items to Trash safely."
         )
-        alert.addButton(withTitle: L10n.t("永久删除", "Delete Permanently"))
+        bridge.dispatch(["type": "PermanentDeleteSelection", "pane": pane])
         alert.addButton(withTitle: L10n.t("取消", "Cancel"))
-        if alert.runModal() == .alertFirstButtonReturn {
-            bridge.dispatch(["type": "PermanentDeleteSelection", "pane": pane])
+        alert.addButton(withTitle: L10n.t("永久删除", "Delete Permanently"))
+        if alert.runModal() == .alertSecondButtonReturn {
+            bridge.dispatch(["type": "ConfirmPermanentDelete", "pane": pane])
+        } else {
+            bridge.dispatch(["type": "DismissToast"])
         }
     }
 

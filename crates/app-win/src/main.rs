@@ -1643,6 +1643,12 @@ mod win_main {
                 LRESULT(0)
             }
 
+            windows::Win32::UI::WindowsAndMessaging::WM_KILLFOCUS
+                if ctrl.state.confirming_delete() =>
+            {
+                ctrl.dispatch_action(Action::DismissToast);
+                LRESULT(0)
+            }
             WM_KEYDOWN => {
                 let vk = wparam.0 as u16;
                 let ctrl_key = key_down(VK_CONTROL.0);
@@ -1650,6 +1656,14 @@ mod win_main {
                 let alt_key = key_down(VK_MENU.0);
                 let pane = ctrl.state.active_pane;
 
+                if ctrl.state.confirming_delete() && ![VK_CONTROL.0, VK_SHIFT.0].contains(&vk) {
+                    if ctrl_key && shift_key && vk == VK_RETURN.0 && lparam.0 & (1 << 30) == 0 {
+                        ctrl.dispatch_action(Action::ConfirmPermanentDelete(pane));
+                    } else {
+                        ctrl.dispatch_action(Action::DismissToast);
+                    }
+                    return LRESULT(0);
+                }
                 if matches!(ctrl.state.focus, FocusTarget::InlineRename(_)) {
                     if vk == VK_RETURN.0 {
                         ctrl.dispatch_action(Action::CommitInlineRename);

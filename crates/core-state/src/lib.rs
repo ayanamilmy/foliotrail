@@ -463,6 +463,7 @@ pub enum Action {
     ClearCutClipboard,
     TrashSelection(PaneId),
     PermanentDeleteSelection(PaneId),
+    ConfirmPermanentDelete(PaneId),
     CreateNewFolder(PaneId),
     RequestUndo,
     RequestRedo,
@@ -659,6 +660,7 @@ pub struct AppState {
     pub command_palette: Option<CommandPaletteState>,
     pub transfer_jobs: Vec<TransferJobSummary>,
     pub transfer_drawer_open: bool,
+    pending_delete: Option<(PaneId, Vec<VfsPath>)>,
     closed_tabs: Vec<(PaneId, VfsPath)>,
     next_tab_id: u64,
     next_load_token: u64,
@@ -723,6 +725,7 @@ impl AppState {
             command_palette: None,
             transfer_jobs: Vec::new(),
             transfer_drawer_open: false,
+            pending_delete: None,
             closed_tabs: Vec::new(),
             next_tab_id: 3,
             next_load_token: 3,
@@ -748,6 +751,10 @@ impl AppState {
         ];
 
         (state, effects)
+    }
+
+    pub fn confirming_delete(&self) -> bool {
+        self.pending_delete.is_some()
     }
 
     pub fn pane(&self, id: PaneId) -> &PaneState {
@@ -780,7 +787,11 @@ impl AppState {
     pub fn dispatch(&mut self, action: Action) -> Vec<Effect> {
         let mut effects = Vec::new();
         let cmp = self.name_cmp;
-
+        let pending = self.pending_delete.take();
+        if pending.is_some() {
+            self.toast = None;
+            effects.push(Effect::InvalidateUi);
+        }
         match action {
             Action::ActivatePane(pane) => {
                 self.clear_transient_overlays();
@@ -1252,7 +1263,19 @@ impl AppState {
             Action::PermanentDeleteSelection(pane) => {
                 let paths = self.selected_paths(pane);
                 if !paths.is_empty() {
-                    effects.push(Effect::PermanentDeleteItems { pane, paths });
+                    self.toast=Some(ToastMessage{level:ToastLevel::Warning,text:format!("Permanently delete {} item(s)? Ctrl+Shift+Enter confirms · Esc cancels", paths.len())});
+                    self.pending_delete = Some((pane, paths));
+                    effects.push(Effect::InvalidateUi);
+                }
+            }
+            Action::ConfirmPermanentDelete(pane) => {
+                if let Some((original, paths)) = pending {
+                    if pane == original
+                        && self.active_pane == pane
+                        && paths == self.selected_paths(pane)
+                    {
+                        effects.push(Effect::PermanentDeleteItems { pane, paths });
+                    }
                 }
             }
 
@@ -2380,6 +2403,39 @@ fn build_pane_vm(pane: &PaneState, active: bool, cut: Option<&FileClipboard>) ->
 mod tests {
     use super::*;
     use core_model::{DirectorySnapshotBuilder, FileId, SnapshotEntryInput};
+
+    #[test]
+    fn permanent_delete_request_never_immediately_mutates() {
+        let p = VfsPath::from_raw("C:/Work");
+        let (mut state, _) = AppState::new(p.clone(), p, None);
+        let pane = PaneId::Left;
+        state.dispatch(Action::SnapshotLoaded {
+            pane,
+            tab_id: TabId(1),
+            token: LoadToken(1),
+            snapshot: sample_snapshot("C:/Work"),
+            volume_free_bytes: None,
+            volume_total_bytes: None,
+        });
+        state.dispatch(Action::SelectAll(pane));
+        assert_eq!(state.selected_paths(pane).len(), 4);
+        let effects = state.dispatch(Action::PermanentDeleteSelection(pane));
+        assert!(!effects
+            .iter()
+            .any(|e| matches!(e, Effect::PermanentDeleteItems { .. })));
+        state.dispatch(Action::DismissToast);
+        assert!(state
+            .dispatch(Action::ConfirmPermanentDelete(pane))
+            .is_empty());
+        state.dispatch(Action::PermanentDeleteSelection(pane));
+        let confirmed = state.dispatch(Action::ConfirmPermanentDelete(pane));
+        assert!(confirmed
+            .iter()
+            .any(|e| matches!(e,Effect::PermanentDeleteItems{paths,..} if paths.len()==4)));
+        assert!(state
+            .dispatch(Action::ConfirmPermanentDelete(pane))
+            .is_empty());
+    }
 
     fn sample_snapshot(path: &str) -> Arc<DirectorySnapshot> {
         let mut b = DirectorySnapshotBuilder::with_capacity(VfsPath::from_raw(path), 4);

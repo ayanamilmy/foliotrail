@@ -1242,6 +1242,9 @@ enum FfiAction {
     TrashSelection {
         pane: FfiPane,
     },
+    ConfirmPermanentDelete {
+        pane: FfiPane,
+    },
     PermanentDeleteSelection {
         pane: FfiPane,
     },
@@ -1786,6 +1789,7 @@ impl FfiAction {
             Self::PasteIntoPane { pane } => Action::PasteIntoPane(pane.into()),
             Self::ClearCutClipboard => Action::ClearCutClipboard,
             Self::TrashSelection { pane } => Action::TrashSelection(pane.into()),
+            Self::ConfirmPermanentDelete { pane } => Action::ConfirmPermanentDelete(pane.into()),
             Self::PermanentDeleteSelection { pane } => {
                 Action::PermanentDeleteSelection(pane.into())
             }
