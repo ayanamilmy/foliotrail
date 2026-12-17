@@ -1589,6 +1589,64 @@ impl ScenePainter {
                 fill_rr(ctx, code_box, Radii::SM, &b.surface_input);
                 stroke_rr(ctx, code_box, Radii::SM, &b.border_subtle, 1.0);
 
+                if let Some(image) = &snippet.image {
+                    use windows::Win32::Graphics::{
+                        Direct2D::{
+                            Common::{
+                                D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT, D2D_SIZE_U,
+                            },
+                            D2D1_BITMAP_PROPERTIES1, D2D1_INTERPOLATION_MODE_LINEAR,
+                        },
+                        Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
+                    };
+                    let (width, height) = (image.width, image.height);
+                    if width > 0
+                        && height > 0
+                        && width <= 384
+                        && height <= 384
+                        && image.bgra.len() == (width * height * 4) as usize
+                    {
+                        let props = D2D1_BITMAP_PROPERTIES1 {
+                            pixelFormat: D2D1_PIXEL_FORMAT {
+                                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                            },
+                            dpiX: 96.0,
+                            dpiY: 96.0,
+                            ..Default::default()
+                        };
+                        let space = code_box.inset(Spacing::S8, Spacing::S8);
+                        let scale =
+                            (space.width() / width as f32).min(space.height() / height as f32);
+                        let x = space.left + (space.width() - scale * width as f32) * 0.5;
+                        let dest = to_d2d_rect(RectF::new(
+                            x,
+                            space.top,
+                            x + width as f32 * scale,
+                            space.top + height as f32 * scale,
+                        ));
+                        // SAFETY: dimensions and byte count checked above. D2D copies from the
+                        // live immutable buffer; bitmap and destination outlive this draw call.
+                        unsafe {
+                            if let Ok(bmp) = ctx.CreateBitmap(
+                                D2D_SIZE_U { width, height },
+                                Some(image.bgra.as_ptr().cast()),
+                                width * 4,
+                                &props,
+                            ) {
+                                ctx.DrawBitmap(
+                                    &bmp,
+                                    Some(&dest),
+                                    1.0,
+                                    D2D1_INTERPOLATION_MODE_LINEAR,
+                                    None,
+                                    None,
+                                );
+                            }
+                        }
+                    }
+                    return;
+                }
                 // SAFETY: Clip lines strictly inside the preview card.
                 unsafe {
                     ctx.PushAxisAlignedClip(

@@ -641,7 +641,7 @@ mod gallery {
             ctrl: false,
             shift: false,
         });
-        let _ = state.dispatch(Action::SetPreviewSnippet(Some(PreviewSnippet {
+        let _ = state.dispatch(Action::SetPreviewSnippet(Some(PreviewSnippet { image:None,
             path: VfsPath::from_raw("D:/Projects/FolioTrail/PARITY_MATRIX.md"),
             text: "# PARITY_MATRIX.md\n\n## Domain 1: Navigation\n- NAV-01: Back / Forward / Up\n- NAV-02: Multi-tab + Ctrl+Shift+T\n- NAV-03: Address bar cmd/wt/pwsh\n- OPS-01: Cut 50% opacity + Esc\n- OPS-02: F2 stem + Tab chain\n- OPS-05: WAL Ctrl+Z / Ctrl+Y\n".to_owned(),
         })));

@@ -162,6 +162,7 @@ mod win_main {
         watchers: HashMap<PaneId, (VfsPath, ActiveDirWatch)>,
         wal: Arc<Mutex<UndoJournal>>,
         next_job_id: u64,
+        preview_cancel: CancellationToken,
         last_preview_path: Option<VfsPath>,
         hover: Option<HitTarget>,
         tracking_mouse: bool,
@@ -201,6 +202,7 @@ mod win_main {
                     watchers: HashMap::new(),
                     wal: Arc::new(Mutex::new(UndoJournal::local())),
                     next_job_id: 1,
+                    preview_cancel: CancellationToken::new(),
                     last_preview_path: None,
                     hover: None,
                     tracking_mouse: false,
@@ -258,6 +260,7 @@ mod win_main {
 
         fn sync_preview(&mut self) {
             if !self.state.preview_pane_open {
+                self.preview_cancel.cancel();
                 self.last_preview_path = None;
                 return;
             }
@@ -265,19 +268,78 @@ mod win_main {
             if target == self.last_preview_path {
                 return;
             }
+            self.preview_cancel.cancel();
             self.last_preview_path = target.clone();
             let Some(path) = target else {
                 self.state.preview_snippet = None;
                 return;
             };
+            self.load_preview(path);
+        }
+
+        fn load_preview(&mut self, path: VfsPath) {
+            self.preview_cancel.cancel();
+            self.preview_cancel = CancellationToken::new();
+            let cancel = self.preview_cancel.clone();
             let tx = self.action_tx.clone();
             let hwnd_raw = self.hwnd.0 as isize;
             self.runtime.spawn(async move {
-                let snippet = core_ops::read_text_preview(path.clone())
+                let ext = path
+                    .file_name()
+                    .rsplit('.')
+                    .next()
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                let image = if matches!(
+                    ext.as_str(),
+                    "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp"
+                ) {
+                    match os_win::ipc::shell(
+                        os_win::ipc::Request::Thumbnail {
+                            path: path.to_platform_display(true).into(),
+                            edge: 256,
+                        },
+                        cancel.clone(),
+                    )
                     .await
-                    .map(|text| PreviewSnippet { path, text });
-                let _ = tx.send(Action::SetPreviewSnippet(snippet));
-                wake_ui(hwnd_raw);
+                    {
+                        Ok(os_win::ipc::Reply::Pixels {
+                            width,
+                            height,
+                            bgra,
+                        }) if width > 0
+                            && height > 0
+                            && width <= 256
+                            && height <= 256
+                            && bgra.len() == (width * height * 4) as usize =>
+                        {
+                            Some(core_state::PreviewBitmap {
+                                width,
+                                height,
+                                bgra: bgra.into(),
+                            })
+                        }
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                if cancel.is_cancelled() {
+                    return;
+                }
+                let text = if image.is_some() {
+                    Some(String::new())
+                } else {
+                    core_ops::read_text_preview(path.clone()).await
+                };
+                if !cancel.is_cancelled() {
+                    let _ = tx.send(Action::SetPreviewSnippet(text.map(|text| PreviewSnippet {
+                        path,
+                        text,
+                        image,
+                    })));
+                    wake_ui(hwnd_raw);
+                }
             });
         }
 
@@ -375,7 +437,25 @@ mod win_main {
 
         fn dispatch_action(&mut self, action: Action) {
             let had_toast = self.state.toast.clone();
+            let query_menu = matches!(action, Action::OpenContextMenu { row: Some(_), .. });
             let effects = self.state.dispatch(action);
+            if query_menu {
+                if let Some(path) = self.state.menu_path() {
+                    let tx = self.action_tx.clone();
+                    let hwnd_raw = self.hwnd.0 as isize;
+                    self.runtime.spawn(async move {
+                        if let Ok(os_win::ipc::Reply::Commands(entries)) = os_win::ipc::shell(
+                            os_win::ipc::Request::Menu(path.to_platform_display(true).into()),
+                            CancellationToken::new(),
+                        )
+                        .await
+                        {
+                            let _ = tx.send(Action::ShellCommands { path, entries });
+                            wake_ui(hwnd_raw);
+                        }
+                    });
+                }
+            }
             self.run_effects(effects);
             self.sync_watchers();
             self.sync_preview();
@@ -802,15 +882,28 @@ mod win_main {
                             }
                         });
                     }
-                    Effect::LoadPreviewText { path } => {
+                    Effect::LoadPreviewText { path } => self.load_preview(path),
+                    Effect::RunShellVerb { path, verb } => {
                         let tx = self.action_tx.clone();
                         let hwnd_raw = self.hwnd.0 as isize;
                         self.runtime.spawn(async move {
-                            let snippet = core_ops::read_text_preview(path.clone())
-                                .await
-                                .map(|text| PreviewSnippet { path, text });
-                            let _ = tx.send(Action::SetPreviewSnippet(snippet));
-                            wake_ui(hwnd_raw);
+                            if !matches!(
+                                os_win::ipc::shell(
+                                    os_win::ipc::Request::Invoke {
+                                        path: path.to_platform_display(true).into(),
+                                        verb
+                                    },
+                                    CancellationToken::new()
+                                )
+                                .await,
+                                Ok(os_win::ipc::Reply::Ok)
+                            ) {
+                                let _ = tx.send(Action::ShowToast {
+                                    level: ToastLevel::Warning,
+                                    text: "Shell command unavailable or timed out".into(),
+                                });
+                                wake_ui(hwnd_raw);
+                            }
                         });
                     }
                     Effect::RunGlobalSearch { token, root, query } => {

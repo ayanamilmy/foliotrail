@@ -343,9 +343,14 @@ impl FtEngineCore {
         };
         let core = Arc::clone(self);
         self.handle.spawn(async move {
-            let snippet = core_ops::read_text_preview(path.clone())
-                .await
-                .map(|text| PreviewSnippet { path, text });
+            let snippet =
+                core_ops::read_text_preview(path.clone())
+                    .await
+                    .map(|text| PreviewSnippet {
+                        path,
+                        text,
+                        image: None,
+                    });
             if let Ok(mut guard) = core.inner.lock() {
                 let _ = guard.state.dispatch(Action::SetPreviewSnippet(snippet));
             }
@@ -687,12 +692,20 @@ impl FtEngineCore {
                         let _ = core_ops::open_properties(path).await;
                     });
                 }
+                Effect::RunShellVerb { .. } => self.show_toast(
+                    ToastLevel::Warning,
+                    "Windows shell commands unavailable".into(),
+                ),
                 Effect::LoadPreviewText { path } => {
                     let core = Arc::clone(self);
                     self.handle.spawn(async move {
-                        let snippet = core_ops::read_text_preview(path.clone())
-                            .await
-                            .map(|text| PreviewSnippet { path, text });
+                        let snippet = core_ops::read_text_preview(path.clone()).await.map(|text| {
+                            PreviewSnippet {
+                                path,
+                                text,
+                                image: None,
+                            }
+                        });
                         if let Ok(mut g) = core.inner.lock() {
                             let _ = g.state.dispatch(Action::SetPreviewSnippet(snippet));
                         }

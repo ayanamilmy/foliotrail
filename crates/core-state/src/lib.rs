@@ -212,7 +212,14 @@ pub struct ToastMessage {
 
 /// MotW-safe UTF-8 text preview snippet loaded asynchronously for the Preview Pane (`MED-01`).
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreviewBitmap {
+    pub width: u32,
+    pub height: u32,
+    pub bgra: Arc<[u8]>,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreviewSnippet {
+    pub image: Option<PreviewBitmap>,
     pub path: VfsPath,
     pub text: String,
 }
@@ -220,6 +227,7 @@ pub struct PreviewSnippet {
 /// Action identifier inside the flattened context menu (`SHL-01`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ContextMenuCommand {
+    Shell(usize),
     Open,
     OpenInNewTab,
     OpenInTerminal,
@@ -469,6 +477,10 @@ pub enum Action {
     RequestRedo,
     OpenProperties(PaneId),
     SetPreviewSnippet(Option<PreviewSnippet>),
+    ShellCommands {
+        path: VfsPath,
+        entries: Vec<(String, String)>,
+    },
     ShowToast {
         level: ToastLevel,
         text: String,
@@ -616,6 +628,10 @@ pub enum Effect {
     OpenProperties {
         path: VfsPath,
     },
+    RunShellVerb {
+        path: VfsPath,
+        verb: String,
+    },
     LoadPreviewText {
         path: VfsPath,
     },
@@ -660,6 +676,7 @@ pub struct AppState {
     pub command_palette: Option<CommandPaletteState>,
     pub transfer_jobs: Vec<TransferJobSummary>,
     pub transfer_drawer_open: bool,
+    shell_commands: Vec<(VfsPath, String)>,
     pending_delete: Option<(PaneId, Vec<VfsPath>)>,
     closed_tabs: Vec<(PaneId, VfsPath)>,
     next_tab_id: u64,
@@ -725,6 +742,7 @@ impl AppState {
             command_palette: None,
             transfer_jobs: Vec::new(),
             transfer_drawer_open: false,
+            shell_commands: Vec::new(),
             pending_delete: None,
             closed_tabs: Vec::new(),
             next_tab_id: 3,
@@ -751,6 +769,13 @@ impl AppState {
         ];
 
         (state, effects)
+    }
+
+    pub fn menu_path(&self) -> Option<VfsPath> {
+        let m = self.context_menu.as_ref()?;
+        let tab = self.pane(m.pane).active()?;
+        let idx = *tab.view_indices.get(m.row?)?;
+        Some(tab.path.join(tab.snapshot.name(idx)))
     }
 
     pub fn confirming_delete(&self) -> bool {
@@ -1606,7 +1631,31 @@ impl AppState {
                 effects.push(Effect::InvalidateUi);
             }
 
+            Action::ShellCommands { path, entries } => {
+                if self.menu_path().as_ref() != Some(&path) || !self.shell_commands.is_empty() {
+                    return effects;
+                }
+                if let Some(menu) = &mut self.context_menu {
+                    for (verb, title) in entries
+                        .into_iter()
+                        .filter(|(v, t)| !v.is_empty() && !t.is_empty())
+                        .take(4)
+                    {
+                        let i = self.shell_commands.len();
+                        self.shell_commands.push((path.clone(), verb));
+                        menu.items.push(ContextMenuItem {
+                            command: ContextMenuCommand::Shell(i),
+                            label: title,
+                            shortcut: String::new(),
+                            separator_before: i == 0,
+                            enabled: true,
+                        });
+                    }
+                    effects.push(Effect::InvalidateUi);
+                }
+            }
             Action::OpenContextMenu { x, y, pane, row } => {
+                self.shell_commands.clear();
                 self.clear_transient_overlays();
                 self.active_pane = pane;
                 if let Some(r) = row {
@@ -1735,6 +1784,14 @@ impl AppState {
                 };
                 self.focus = FocusTarget::FileList(menu.pane);
                 match cmd {
+                    ContextMenuCommand::Shell(i) => {
+                        if let Some((path, verb)) = self.shell_commands.get(i) {
+                            effects.push(Effect::RunShellVerb {
+                                path: path.clone(),
+                                verb: verb.clone(),
+                            });
+                        }
+                    }
                     ContextMenuCommand::Open => {
                         if let Some(r) = menu.row {
                             return self.activate_row(menu.pane, r);
