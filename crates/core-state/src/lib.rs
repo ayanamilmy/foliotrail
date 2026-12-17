@@ -534,6 +534,7 @@ pub enum Action {
         paths: Vec<VfsPath>,
     },
     StartInlineRename(PaneId),
+    EditRename(Option<char>),
     UpdateRenameText {
         text: String,
         cursor_char: usize,
@@ -1560,6 +1561,21 @@ impl AppState {
                 }
             }
 
+            Action::EditRename(input) => {
+                if let Some(r) = &self.inline_rename {
+                    let mut chars: Vec<_> = r.text.chars().collect();
+                    let mut start = r.selection_start.min(r.selection_end).min(chars.len());
+                    let end = r.selection_start.max(r.selection_end).min(chars.len());
+                    if input.is_none() && start == end {
+                        start = start.saturating_sub(1)
+                    }
+                    chars.splice(start..end, input);
+                    return self.dispatch(Action::UpdateRenameText {
+                        text: chars.into_iter().collect(),
+                        cursor_char: start + usize::from(input.is_some()),
+                    });
+                }
+            }
             Action::UpdateRenameText { text, cursor_char } => {
                 if let Some(rename) = &mut self.inline_rename {
                     rename.text = text;
@@ -2693,6 +2709,13 @@ mod tests {
             .as_ref()
             .is_some_and(|r| r.selection_start == 0 && r.selection_end == 6));
 
+        let _ = state.dispatch(Action::EditRename(Some('新')));
+        let _ = state.dispatch(Action::EditRename(Some('名')));
+        let _ = state.dispatch(Action::EditRename(None));
+        assert!(state
+            .inline_rename
+            .as_ref()
+            .is_some_and(|r| r.text == "新.txt" && r.cursor_char == 1));
         // Tab chains rename to row 2 ("alpha10.txt").
         let _ = state.dispatch(Action::ChainInlineRename { forward: true });
         assert!(state

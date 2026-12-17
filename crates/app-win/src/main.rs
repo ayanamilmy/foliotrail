@@ -1801,15 +1801,7 @@ mod win_main {
                         });
                         ctrl.position_ime_window();
                     } else if vk == VK_BACK.0 {
-                        if let Some(r) = ctrl.state.inline_rename.clone() {
-                            let mut next = r.text;
-                            next.pop();
-                            let cursor = next.chars().count();
-                            ctrl.dispatch_action(Action::UpdateRenameText {
-                                text: next,
-                                cursor_char: cursor,
-                            });
-                        }
+                        ctrl.dispatch_action(Action::EditRename(None));
                     }
                     return LRESULT(0);
                 }
@@ -2066,14 +2058,8 @@ mod win_main {
             WM_CHAR => {
                 if let Some(ch) = char::from_u32(wparam.0 as u32) {
                     if !ch.is_control() {
-                        if let Some(r) = ctrl.state.inline_rename.clone() {
-                            let mut next = r.text;
-                            next.push(ch);
-                            let cursor = next.chars().count();
-                            ctrl.dispatch_action(Action::UpdateRenameText {
-                                text: next,
-                                cursor_char: cursor,
-                            });
+                        if ctrl.state.inline_rename.is_some() {
+                            ctrl.dispatch_action(Action::EditRename(Some(ch)));
                             ctrl.position_ime_window();
                         } else if let Some(p) = ctrl.state.command_palette.clone() {
                             let mut next = p.query;
