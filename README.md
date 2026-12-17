@@ -1,40 +1,72 @@
-# FolioTrail 1.0
+# FolioTrail 2.0 (Rust Native + Win32 Direct2D & macOS Swift/AppKit)
 
-[English](README.en.md) · [使用说明](GUIDE.md) · [实测结果](TESTS.md)
+Ultra-fast, crash-proof native file manager designed to replace Windows File Explorer (Phase 1) and macOS Finder (Phase 2).
 
-原生 Qt 双栏文件管理器，支持可恢复的多来源合并、离线盘库和旧盘只读核验。无需账号，不上传索引，无遥测。项目代码采用 MIT 许可，第三方组件各自遵循原许可。
+> Note: The previous Python/PySide6 1.0 implementation is preserved intact on the `main` branch. This `v2-rust` branch implements the native architecture defined in [AGENTS.md](AGENTS.md), [DESIGN_SYSTEM.md](DESIGN_SYSTEM.md), and [PARITY_MATRIX.md](PARITY_MATRIX.md).
 
-## 启动
+## Workspace Architecture
 
-- Windows 11 解压完整目录，运行 FolioTrail.exe。请保留旁边的 _internal。
-- Linux x86-64 在 Ubuntu 24.04 兼容环境下解压，执行 `./FolioTrail/FolioTrail`。使用 Wayland 时可执行 `QT_QPA_PLATFORM=wayland ./FolioTrail/FolioTrail`。X11 需系统提供 Qt XCB 依赖，详见使用说明。
-- macOS 需从源码运行或本机构建，未实测。界面为中文。
-- 在命令后传两个目录路径可指定双栏起点，无参数启动恢复上次正常关闭时的标签。
-
-## 源码运行和验证
-
-使用 Python 3.12 或 3.13。先在项目根目录运行以下命令。Windows 通过 `.venv\Scripts\Activate.ps1` 激活，macOS 和 Linux 使用 `source .venv/bin/activate`。
-
-```sh
-python -m venv .venv
+```text
+crates/
+├── core-model/      # Pure types, FileId, VfsPath, StringArena/SoA DirectorySnapshot (#![forbid(unsafe_code)], zero OS/IO)
+├── core-state/      # Pure deterministic dual-pane/tabs/selection/rename/palette UI state machine (#![forbid(unsafe_code)])
+├── ui-tokens/       # Semantic Design Tokens (Dark/Light colors, 4px spacing, radii, density) shared by Win & Mac
+├── core-vfs/        # Async VFS traits + LocalVfs (Win32 & POSIX/macOS) + StalledVfs (#![forbid(unsafe_code)])
+├── core-ops/        # Transactional file ops, WAL UndoJournal, CycleGuard, Trash/Recycle Bin (#![forbid(unsafe_code)])
+├── core-watch/      # Debounced overflow-resilient watcher + atomic-save coalescer (#![forbid(unsafe_code)])
+├── core-index/      # Dual-mode instant search (Everything IPC / macOS Spotlight mdfind / Fast BFS) + async folder sizes
+├── core-media/      # Viewport-prioritized thumbnail cache key & MotW-safe header sniffer (#![forbid(unsafe_code)])
+├── core-plugin/     # Capability-scoped plugin host contract (#![forbid(unsafe_code)])
+├── os-win/          # Isolated safe RAII Win32 wrappers (\\?\ long paths, FindFirstFileExW, StrCmpLogicalW, Restart Manager)
+├── shell-host-win/  # Out-of-process COM / shell extension sandbox executable
+├── elev-worker-win/ # On-demand UAC elevated worker executable
+├── app-win/         # Thin native Win32 + DXGI (iGPU preferred) + Direct2D/DirectWrite + Mica Alt shell
+├── ui-gallery/      # Deterministic offscreen PNG snapshot generator for DESIGN_SYSTEM.md visual regression gate
+└── ffi-mac/         # Panic-safe C-ABI static/dynamic library bridge for macOS Swift + AppKit
+app-mac/             # Native macOS 14+ Swift + AppKit shell (NSVisualEffectView vibrancy, SF Symbols, tabular figures)
+tests/
+└── torture/         # Automated torture & benchmark suite (100k entries, >300 char paths, CJK/RTL/Emoji, 15s stall isolation)
 ```
 
-激活后运行以下命令。
+## Phase 1: Build, Verify & Run (Windows 11, MSVC)
 
-```sh
-python -m pip install -r requirements.txt
-python app.py
-python -m unittest -v
-python bench.py 20000
-python -m pip install pyinstaller==6.22.3
-python build.py
-python smoke.py dist
+```powershell
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo run -p ui-gallery -- --out target/ui-snapshots
+cargo run -p app-win -- C:\ C:\Windows
 ```
 
-构建输出在 dist。已有同名程序时请将新目录作为 build.py 的参数传入。CI 配置覆盖三个系统，未连接远端执行。
+### Automated GUI Smoke Launch (Windows)
 
-## 先了解这些边界
+```powershell
+cargo run -p app-win -- --smoke-exit-ms 1200 C:\
+```
 
-合并只向全新目录或本机识别的未完成目标写入。普通移动限同卷，跨卷请复制。自动撤销限通过检查的单文件操作。回收站失败时停止，不做永久删除。
+## Phase 2: Build & Run (macOS 14+, Apple Silicon / Intel)
 
-只复制普通文件数据流和目录结构，不保证 ACL、时间戳、硬链接、稀疏结构、扩展属性或备用流。仅用于可信、稳定的本地目录，无法防御恶意并发替换。索引和核验均不提供清盘授权，异卷也可能在同一块物理盘上。
+Prerequisites: Rust toolchain (`rustup`) and Xcode Command Line Tools (`swift` 5.9+ on macOS 14+).
+
+```bash
+chmod +x app-mac/build-mac.sh
+./app-mac/build-mac.sh
+open target/FolioTrail.app
+```
+
+Or run cross-platform Rust tests + C-ABI bridge checks directly on macOS:
+
+```bash
+cargo test -p core-model -p core-state -p ui-tokens -p core-vfs -p core-ops -p core-watch -p core-index -p core-media -p ffi-mac
+```
+
+## Key Shortcuts (Windows / macOS)
+- `Ctrl+K` / `⌘K`: Global Instant Search Command Palette (Everything IPC / Spotlight `mdfind` / Fast Index)
+- `Ctrl+L` / `⌘L`: Edit address path bar (or launch terminal)
+- `Ctrl+F` / `⌘F`: Inline filter current directory
+- `Ctrl+B` / `⌘B`: Toggle sidebar · `Ctrl+\` / `⌘\`: Toggle dual-pane split
+- `Space`: Zero-latency preview pane toggle
+- `F2` (+ `Tab`/`Shift+Tab`): Stem-only inline rename & chained rename
+- `Ctrl+T` / `⌘T` · `Ctrl+W` / `⌘W` · `Ctrl+Shift+T` / `⌘⇧T`: New / Close / Reopen closed tab
+- `Alt+Left` / `⌘[` · `Alt+Right` / `⌘]` · `Alt+Up` / `⌘↑`: Back / Forward / Up to parent
+- `Ctrl+C`/`X`/`V` (`⌘C`/`X`/`V`), `Ctrl+Z`/`Ctrl+Y` (`⌘Z`/`⌘⇧Z` WAL Undo/Redo), `Del`/`⌘⌫` (Trash), `Alt+Enter`/`⌘I` (Properties / Get Info)

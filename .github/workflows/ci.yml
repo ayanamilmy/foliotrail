@@ -1,0 +1,61 @@
+name: FolioTrail CI (Windows + macOS)
+
+on:
+  push:
+    branches: [v2-rust, main]
+  pull_request:
+    branches: [v2-rust, main]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    name: Windows (Rust Core + Direct2D Shell + UI Gallery)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Clippy (-D warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Run full test & torture suite
+        run: cargo test --workspace
+      - name: Generate ui-gallery visual regression snapshots
+        run: cargo run -p ui-gallery -- --out target/ui-snapshots
+      - name: Upload ui-gallery PNGs
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-gallery-snapshots
+          path: target/ui-snapshots/*.png
+
+  macos:
+    name: macOS 14 (Rust Core + ffi-mac C-ABI + Swift AppKit Shell)
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Clippy cross-platform crates & ffi-mac (-D warnings)
+        run: >
+          cargo clippy
+          -p core-model -p core-state -p ui-tokens
+          -p core-vfs -p core-ops -p core-watch -p core-index -p core-media -p core-plugin
+          -p ffi-mac
+          --all-targets -- -D warnings
+      - name: Test cross-platform crates & ffi-mac C-ABI
+        run: >
+          cargo test
+          -p core-model -p core-state -p ui-tokens
+          -p core-vfs -p core-ops -p core-watch -p core-index -p core-media -p core-plugin
+          -p ffi-mac
+      - name: Build ffi-mac release staticlib & native Swift AppKit app
+        run: |
+          chmod +x app-mac/build-mac.sh
+          ./app-mac/build-mac.sh

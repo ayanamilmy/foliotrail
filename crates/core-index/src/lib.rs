@@ -1,0 +1,456 @@
+#![forbid(unsafe_code)]
+
+//! Dual-mode instant search (Everything IPC + built-in cancellable scanner) and async
+//! directory size aggregation (`AGENTS.md` §4.2, `SRCH-01`, `VIEW-03`).
+//!
+//! Hard invariants:
+//! - `#![forbid(unsafe_code)]`
+//! - Never blocks directory listing or the UI thread.
+//! - Uses `CycleGuard` `(VolumeSerialNumber, FileId)` during recursive folder size aggregation
+//!   so NTFS junctions and circular symlinks never cause infinite loops.
+
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+use core_model::{EntryKind, FileId, VfsPath};
+use core_ops::CycleGuard;
+use thiserror::Error;
+use tokio_util::sync::CancellationToken;
+
+#[derive(Debug, Error)]
+pub enum IndexError {
+    #[error("search backend unavailable: {0}")]
+    BackendUnavailable(String),
+    #[error("search cancelled")]
+    Cancelled,
+}
+
+/// Active search engine mode surfaced in the `Ctrl+K` / `Cmd+K` Command Palette badge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchBackendKind {
+    EverythingIpc,
+    Spotlight,
+    BuiltInFastScan,
+}
+
+impl SearchBackendKind {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::EverythingIpc => "Everything IPC",
+            Self::Spotlight => "Spotlight",
+            Self::BuiltInFastScan => "Fast Index",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchQuery {
+    pub root: Option<VfsPath>,
+    pub pattern: String,
+    pub limit: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchHit {
+    pub path: VfsPath,
+    pub is_dir: bool,
+    pub size: u64,
+    pub score: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct SearchResponse {
+    pub backend: SearchBackendKind,
+    pub hits: Vec<SearchHit>,
+}
+
+/// Runs a cancellable dual-mode search:
+/// 1. Tries Everything IPC if available (zero duplicate memory).
+/// 2. Seamlessly falls back to a bounded, cancellable breadth-first scanner rooted at `query.root`.
+pub async fn search_async(
+    query: SearchQuery,
+    cancel: CancellationToken,
+) -> Result<SearchResponse, IndexError> {
+    let trimmed = query.pattern.trim().to_owned();
+    if trimmed.is_empty() {
+        return Ok(SearchResponse {
+            backend: detect_preferred_backend(),
+            hits: Vec::new(),
+        });
+    }
+
+    let atomic_cancel = Arc::new(AtomicBool::new(false));
+    let cancel_flag = Arc::clone(&atomic_cancel);
+    let cancel_token = cancel.clone();
+    let cancel_watch = tokio::spawn(async move {
+        cancel_token.cancelled().await;
+        cancel_flag.store(true, Ordering::Relaxed);
+    });
+
+    let flag_blocking = Arc::clone(&atomic_cancel);
+    let join_res = tokio::task::spawn_blocking(move || {
+        let limit = query.limit.clamp(1, 200);
+
+        // 1. Everything IPC fast path (Windows)
+        #[cfg(windows)]
+        if let Some(paths) = os_win::query_everything_cli(&trimmed, query.root.as_ref(), limit) {
+            let mut hits: Vec<SearchHit> = paths
+                .into_iter()
+                .map(|path| {
+                    let is_dir = os_win::is_dir_sync(&path);
+                    let score = score_match(path.file_name(), &trimmed);
+                    SearchHit {
+                        path,
+                        is_dir,
+                        size: 0,
+                        score,
+                    }
+                })
+                .collect();
+            hits.sort_by_key(|a| std::cmp::Reverse(a.score));
+            return Ok(SearchResponse {
+                backend: SearchBackendKind::EverythingIpc,
+                hits,
+            });
+        }
+
+        // 1b. macOS Spotlight (`mdfind`) fast path (`AGENTS.md` §4.2)
+        #[cfg(target_os = "macos")]
+        if let Some(hits) = query_macos_spotlight(&trimmed, query.root.as_ref(), limit) {
+            return Ok(SearchResponse {
+                backend: SearchBackendKind::Spotlight,
+                hits,
+            });
+        }
+
+        // 2. Built-in cancellable breadth-first fast scan fallback
+        let Some(root) = query.root.filter(|p| !p.is_virtual()) else {
+            return Ok(SearchResponse {
+                backend: SearchBackendKind::BuiltInFastScan,
+                hits: Vec::new(),
+            });
+        };
+        let hits = scan_bfs_sync(&root, &trimmed, limit, 25_000, &flag_blocking)?;
+        Ok(SearchResponse {
+            backend: SearchBackendKind::BuiltInFastScan,
+            hits,
+        })
+    })
+    .await;
+
+    cancel_watch.abort();
+
+    match join_res {
+        Ok(res) => res,
+        Err(err) => Err(IndexError::BackendUnavailable(err.to_string())),
+    }
+}
+
+/// Computes real recursive folder sizes asynchronously (`VIEW-03`) without blocking directory listing.
+///
+/// Calls `on_size(folder_name, total_bytes)` for each child folder as soon as it finishes,
+/// respecting `cancel` and guarding against circular junctions/symlinks via `CycleGuard`.
+pub async fn aggregate_folder_sizes_async<F>(
+    parent: VfsPath,
+    folder_names: Vec<String>,
+    cancel: CancellationToken,
+    on_size: F,
+) where
+    F: Fn(String, u64) + Send + Sync + 'static,
+{
+    if parent.is_virtual() || folder_names.is_empty() {
+        return;
+    }
+
+    let atomic_cancel = Arc::new(AtomicBool::new(false));
+    let cancel_flag = Arc::clone(&atomic_cancel);
+    let cancel_token = cancel.clone();
+    let cancel_watch = tokio::spawn(async move {
+        cancel_token.cancelled().await;
+        cancel_flag.store(true, Ordering::Relaxed);
+    });
+
+    let flag_blocking = Arc::clone(&atomic_cancel);
+    let _ = tokio::task::spawn_blocking(move || {
+        for name in folder_names {
+            if flag_blocking.load(Ordering::Relaxed) {
+                break;
+            }
+            let dir_path = parent.join(&name);
+            if let Some(total) = compute_single_folder_size(&dir_path, 50_000, &flag_blocking) {
+                on_size(name, total);
+            }
+        }
+    })
+    .await;
+
+    cancel_watch.abort();
+}
+
+/// Returns the detected search backend for display before the first query completes.
+pub fn detect_preferred_backend() -> SearchBackendKind {
+    #[cfg(windows)]
+    if os_win::is_everything_running() {
+        return SearchBackendKind::EverythingIpc;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return SearchBackendKind::Spotlight;
+    }
+    #[cfg(not(target_os = "macos"))]
+    SearchBackendKind::BuiltInFastScan
+}
+
+fn scan_bfs_sync(
+    root: &VfsPath,
+    pattern: &str,
+    limit: usize,
+    max_entries_visited: usize,
+    cancel: &AtomicBool,
+) -> Result<Vec<SearchHit>, IndexError> {
+    let pattern_lower = pattern.to_lowercase();
+    let mut queue = VecDeque::new();
+    queue.push_back((root.clone(), 0u32));
+
+    let mut guard = CycleGuard::new();
+    let mut hits = Vec::new();
+    let mut visited = 0usize;
+
+    while let Some((dir, depth)) = queue.pop_front() {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(IndexError::Cancelled);
+        }
+        if depth > 6 || visited >= max_entries_visited {
+            continue;
+        }
+        let fid = query_file_id_platform(&dir);
+        if guard.enter(&dir, fid).is_err() {
+            continue;
+        }
+        let Ok(snap) = enumerate_dir_platform(&dir, cancel) else {
+            continue;
+        };
+
+        for i in 0..snap.len() {
+            visited += 1;
+            if visited >= max_entries_visited || cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            let Ok(idx) = u32::try_from(i) else {
+                continue;
+            };
+            let name = snap.name(idx);
+            let name_lower = snap.name_lower(idx);
+            let kind = snap.kind(idx);
+            let full = dir.join(name);
+
+            if name_lower.contains(&pattern_lower) {
+                let score = score_match(name, pattern).saturating_sub(depth * 10);
+                hits.push(SearchHit {
+                    path: full.clone(),
+                    is_dir: kind.is_dir_like(),
+                    size: snap.size(idx),
+                    score,
+                });
+            }
+
+            if kind == EntryKind::Directory && depth < 6 && !name.starts_with('.') {
+                queue.push_back((full, depth + 1));
+            }
+        }
+    }
+
+    hits.sort_by(|a, b| {
+        b.score
+            .cmp(&a.score)
+            .then_with(|| a.path.file_name().cmp(b.path.file_name()))
+    });
+    hits.truncate(limit);
+    Ok(hits)
+}
+
+fn compute_single_folder_size(
+    dir: &VfsPath,
+    max_entries: usize,
+    cancel: &AtomicBool,
+) -> Option<u64> {
+    let mut queue = VecDeque::new();
+    queue.push_back(dir.clone());
+
+    let mut guard = CycleGuard::new();
+    let mut total_bytes: u64 = 0;
+    let mut visited = 0usize;
+
+    while let Some(current) = queue.pop_front() {
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        let fid = query_file_id_platform(&current);
+        if guard.enter(&current, fid).is_err() {
+            continue;
+        }
+        let Ok(snap) = enumerate_dir_platform(&current, cancel) else {
+            continue;
+        };
+        for i in 0..snap.len() {
+            visited += 1;
+            if visited > max_entries {
+                return Some(total_bytes);
+            }
+            let Ok(idx) = u32::try_from(i) else {
+                continue;
+            };
+            match snap.kind(idx) {
+                EntryKind::Directory => {
+                    queue.push_back(current.join(snap.name(idx)));
+                }
+                EntryKind::File => {
+                    total_bytes = total_bytes.saturating_add(snap.size(idx));
+                }
+                // Never follow symlinks/junctions during folder size aggregation!
+                _ => {}
+            }
+        }
+    }
+    Some(total_bytes)
+}
+
+/// Scores filename relevance: exact > prefix > substring.
+pub fn score_match(name: &str, query: &str) -> u32 {
+    let nl = name.to_lowercase();
+    let ql = query.to_lowercase();
+    if nl == ql {
+        1000
+    } else if nl.starts_with(&ql) {
+        700
+    } else if nl.contains(&ql) {
+        400
+    } else {
+        100
+    }
+}
+
+#[cfg(windows)]
+fn query_file_id_platform(path: &VfsPath) -> FileId {
+    os_win::query_file_id_sync(path).unwrap_or(FileId::INVALID)
+}
+
+#[cfg(windows)]
+fn enumerate_dir_platform(
+    path: &VfsPath,
+    cancel: &AtomicBool,
+) -> Result<core_model::DirectorySnapshot, IndexError> {
+    os_win::enumerate_directory_sync(path, cancel).map_err(|e| match e {
+        os_win::WinOsError::Cancelled => IndexError::Cancelled,
+        other => IndexError::BackendUnavailable(other.to_string()),
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn query_macos_spotlight(
+    pattern: &str,
+    root: Option<&VfsPath>,
+    limit: usize,
+) -> Option<Vec<SearchHit>> {
+    let mut cmd = std::process::Command::new("mdfind");
+    if let Some(dir) = root {
+        if !dir.is_virtual() {
+            cmd.args(["-onlyin", &dir.to_platform_display(false)]);
+        }
+    }
+    cmd.args(["-name", pattern]);
+    let output = cmd.output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut hits: Vec<SearchHit> = stdout
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .take(limit)
+        .map(|line| {
+            let meta = std::fs::symlink_metadata(line).ok();
+            let is_dir = meta.as_ref().is_some_and(std::fs::Metadata::is_dir);
+            let size = meta.as_ref().map_or(0, std::fs::Metadata::len);
+            let path = VfsPath::from_raw(line);
+            let score = score_match(path.file_name(), pattern);
+            SearchHit {
+                path,
+                is_dir,
+                size,
+                score,
+            }
+        })
+        .collect();
+    hits.sort_by_key(|a| std::cmp::Reverse(a.score));
+    Some(hits)
+}
+
+#[cfg(unix)]
+fn query_file_id_platform(path: &VfsPath) -> FileId {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::symlink_metadata(path.to_platform_display(false))
+        .map(|m| FileId::new(m.dev(), u128::from(m.ino())))
+        .unwrap_or(FileId::INVALID)
+}
+
+#[cfg(all(not(windows), not(unix)))]
+fn query_file_id_platform(_path: &VfsPath) -> FileId {
+    FileId::INVALID
+}
+
+#[cfg(not(windows))]
+fn enumerate_dir_platform(
+    path: &VfsPath,
+    cancel: &AtomicBool,
+) -> Result<core_model::DirectorySnapshot, IndexError> {
+    use core_model::{CloudStatus, DirectorySnapshotBuilder, EntryFlags, SnapshotEntryInput};
+
+    let os_path = path.to_platform_display(false);
+    let rd =
+        std::fs::read_dir(&os_path).map_err(|e| IndexError::BackendUnavailable(e.to_string()))?;
+    let mut builder = DirectorySnapshotBuilder::with_capacity(path.clone(), 64);
+    for entry in rd {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(IndexError::Cancelled);
+        }
+        let Ok(entry) = entry else {
+            continue;
+        };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
+            continue;
+        };
+        let kind = if meta.file_type().is_symlink() {
+            EntryKind::Symlink
+        } else if meta.is_dir() {
+            EntryKind::Directory
+        } else {
+            EntryKind::File
+        };
+        builder.push(SnapshotEntryInput {
+            name: &name,
+            file_id: FileId::INVALID,
+            kind,
+            size: meta.len(),
+            modified_ns: 0,
+            created_ns: 0,
+            flags: EntryFlags::empty(),
+            cloud_status: CloudStatus::Local,
+        });
+    }
+    Ok(builder.build())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relevance_scoring_ranks_exact_over_prefix_over_substring() {
+        assert!(score_match("main.rs", "main.rs") > score_match("main_window.rs", "main"));
+        assert!(score_match("main_window.rs", "main") > score_match("app_main.rs", "main"));
+    }
+}

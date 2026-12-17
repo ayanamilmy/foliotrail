@@ -1,7 +1,14 @@
+/target/
+**/*.rs.bk
+*.pdb
 work/
 outputs/
 __pycache__/
+.ruff_cache/
 *.spec
 .venv/
 dist/
 build/
+app-mac/.build/
+app-mac/.swiftpm/
+.DS_Store

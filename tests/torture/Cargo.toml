@@ -1,0 +1,23 @@
+[package]
+name = "torture-suite"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+core-index.workspace = true
+core-model.workspace = true
+core-state.workspace = true
+core-vfs.workspace = true
+core-ops.workspace = true
+core-watch.workspace = true
+core-media.workspace = true
+os-win.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tempfile.workspace = true

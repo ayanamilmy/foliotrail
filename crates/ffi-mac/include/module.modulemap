@@ -1,0 +1,4 @@
+module CFolioTrail {
+    header "foliotrail_ffi.h"
+    export *
+}

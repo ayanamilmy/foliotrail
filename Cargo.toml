@@ -1,0 +1,64 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/core-model",
+    "crates/core-state",
+    "crates/core-vfs",
+    "crates/core-ops",
+    "crates/core-watch",
+    "crates/core-index",
+    "crates/core-media",
+    "crates/core-plugin",
+    "crates/ui-tokens",
+    "crates/os-win",
+    "crates/shell-host-win",
+    "crates/elev-worker-win",
+    "crates/app-win",
+    "crates/ffi-mac",
+    "crates/ui-gallery",
+    "tests/torture",
+]
+
+[workspace.package]
+version = "2.0.0-alpha.1"
+edition = "2021"
+license = "MIT"
+rust-version = "1.80"
+
+[workspace.lints.rust]
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "warn"
+unimplemented = "warn"
+dbg_macro = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+
+[workspace.dependencies]
+bitflags = "2.6"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+tokio = { version = "1.42", features = ["rt-multi-thread", "sync", "time", "macros"] }
+tokio-util = "0.7"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+windows = "0.58"
+windows-core = "0.58"
+tempfile = "3.14"
+
+core-model = { path = "crates/core-model" }
+core-state = { path = "crates/core-state" }
+core-vfs = { path = "crates/core-vfs" }
+core-ops = { path = "crates/core-ops" }
+core-watch = { path = "crates/core-watch" }
+core-index = { path = "crates/core-index" }
+core-media = { path = "crates/core-media" }
+ui-tokens = { path = "crates/ui-tokens" }
+os-win = { path = "crates/os-win" }
