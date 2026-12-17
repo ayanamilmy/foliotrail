@@ -37,6 +37,8 @@ struct History {
     cursor: usize,
     pending: Option<bool>,
     deferred: Vec<Record>,
+    #[serde(default)]
+    gap: bool,
     #[serde(skip)]
     db: Option<Database>,
     #[serde(skip)]
@@ -113,12 +115,17 @@ impl History {
             self.deferred.push(entry);
             return;
         }
+        if self.gap {
+            self.entries.clear();
+            self.cursor = 0;
+            self.gap = false;
+        }
         self.entries.truncate(self.cursor);
         self.entries.push(entry);
         self.cursor = self.entries.len();
     }
     fn next(&self, redo: bool) -> Option<&Record> {
-        if self.pending.is_some() || self.blocked.is_some() {
+        if self.gap || self.pending.is_some() || self.blocked.is_some() {
             return None;
         }
         let i = if redo {
@@ -243,9 +250,21 @@ impl UndoJournal {
         }
     }
     pub fn try_record(&mut self, entry: WalEntry) -> Result<(), OpsError> {
-        let record = Record::capture(entry)?;
+        let record = Record::capture(entry);
         let mut h = self.0.lock().map_err(failure)?;
         h.load()?;
+        let record = match record {
+            Ok(r) => r,
+            Err(e) => {
+                h.gap = true;
+                h.deferred.clear();
+                if let Err(err) = h.save() {
+                    h.blocked = Some(err.to_string());
+                    return Err(err);
+                }
+                return Err(e);
+            }
+        };
         h.record(record);
         if let Err(e) = h.save() {
             h.blocked = Some(e.to_string());

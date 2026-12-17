@@ -159,7 +159,7 @@ mod win_main {
         in_flight: HashMap<(PaneId, TabId), CancellationToken>,
         folder_size_cancels: HashMap<(PaneId, TabId), CancellationToken>,
         search_cancel: Option<CancellationToken>,
-        watchers: HashMap<PaneId, (VfsPath, ActiveDirWatch)>,
+        watchers: HashMap<PaneId, (VfsPath, tokio::sync::oneshot::Sender<()>)>,
         wal: Arc<Mutex<UndoJournal>>,
         queues: core_ops::queue::Queues,
         controls: HashMap<u64, core_ops::queue::Control>,
@@ -171,6 +171,29 @@ mod win_main {
         dragging_sidebar: bool,
         dragging_scrollbar: Option<PaneId>,
         smoke_exit_ms: Option<u32>,
+    }
+
+    fn record_operation(
+        wal: &Mutex<UndoJournal>,
+        entry: WalEntry,
+        tx: &mpsc::Sender<Action>,
+        raw: isize,
+    ) -> bool {
+        let res = wal
+            .lock()
+            .map_err(|_| core_ops::OpsError::Unsafe("journal locked".into()))
+            .and_then(|mut j| j.try_record(entry));
+        if let Err(e) = res {
+            let _ = tx.send(Action::Refresh(PaneId::Left));
+            let _ = tx.send(Action::Refresh(PaneId::Right));
+            let _ = tx.send(Action::ShowToast {
+                level: ToastLevel::Warning,
+                text: format!("Operation completed. Undo unavailable. {e}"),
+            });
+            wake_ui(raw);
+            return false;
+        }
+        true
     }
 
     impl AppController {
@@ -248,17 +271,26 @@ mod win_main {
                 }
                 let tx = self.action_tx.clone();
                 let hwnd_raw = self.hwnd.0 as isize;
-                if let Ok(watcher) = ActiveDirWatch::start(
-                    &path,
-                    DEFAULT_COALESCE_WINDOW,
-                    self.runtime.handle(),
-                    move |_batch| {
-                        let _ = tx.send(Action::Refresh(pane));
-                        wake_ui(hwnd_raw);
-                    },
-                ) {
-                    self.watchers.insert(pane, (path, watcher));
-                }
+                let (stop, closed) = tokio::sync::oneshot::channel();
+                self.watchers.insert(pane, (path.clone(), stop));
+                let handle = self.runtime.handle().clone();
+                self.runtime.spawn(async move {
+                    let ready = tokio::task::spawn_blocking(move || {
+                        ActiveDirWatch::start(&path, DEFAULT_COALESCE_WINDOW, &handle, move |_| {
+                            let _ = tx.send(Action::Refresh(pane));
+                            wake_ui(hwnd_raw);
+                        })
+                    })
+                    .await;
+                    match ready {
+                        Ok(Ok(watcher)) => {
+                            let _ = closed.await;
+                            let _ = tokio::task::spawn_blocking(move || drop(watcher)).await;
+                        }
+                        Ok(Err(e)) => error!(%e,"directory watcher unavailable"),
+                        Err(e) => error!(%e,"directory watcher interrupted"),
+                    }
+                });
             }
         }
 
@@ -624,11 +656,16 @@ mod win_main {
                         self.runtime.spawn(async move {
                             match vfs.rename(&from, &new_name).await {
                                 Ok(to) => {
-                                    if let Ok(mut j) = wal.lock() {
-                                        j.record(WalEntry::Rename {
+                                    if !record_operation(
+                                        &wal,
+                                        WalEntry::Rename {
                                             from: from.clone(),
                                             to: to.clone(),
-                                        });
+                                        },
+                                        &tx,
+                                        hwnd_raw,
+                                    ) {
+                                        return;
                                     }
                                     let _ = tx.send(Action::Refresh(pane));
                                     let _ = tx.send(Action::ShowToast {
@@ -709,10 +746,15 @@ mod win_main {
                             match res {
                                 Ok(created) => {
                                     let n = created.len();
-                                    if !created.is_empty() {
-                                        if let Ok(mut j) = wal.lock() {
-                                            j.record(WalEntry::Copy { created });
-                                        }
+                                    if !created.is_empty()
+                                        && !record_operation(
+                                            &wal,
+                                            WalEntry::Copy { created },
+                                            &tx,
+                                            hwnd_raw,
+                                        )
+                                    {
+                                        return;
                                     }
                                     let _ = tx.send(Action::Refresh(PaneId::Left));
                                     let _ = tx.send(Action::Refresh(PaneId::Right));
@@ -793,10 +835,15 @@ mod win_main {
                             match res {
                                 Ok(pairs) => {
                                     let n = pairs.len();
-                                    if !pairs.is_empty() {
-                                        if let Ok(mut j) = wal.lock() {
-                                            j.record(WalEntry::Move { pairs });
-                                        }
+                                    if !pairs.is_empty()
+                                        && !record_operation(
+                                            &wal,
+                                            WalEntry::Move { pairs },
+                                            &tx,
+                                            hwnd_raw,
+                                        )
+                                    {
+                                        return;
                                     }
                                     let _ = tx.send(Action::Refresh(PaneId::Left));
                                     let _ = tx.send(Action::Refresh(PaneId::Right));
@@ -872,8 +919,13 @@ mod win_main {
                             {
                                 Ok(created) => {
                                     let name = created.file_name().to_owned();
-                                    if let Ok(mut j) = wal.lock() {
-                                        j.record(WalEntry::CreateDir { path: created });
+                                    if !record_operation(
+                                        &wal,
+                                        WalEntry::CreateDir { path: created },
+                                        &tx,
+                                        hwnd_raw,
+                                    ) {
+                                        return;
                                     }
                                     let _ = tx.send(Action::Refresh(pane));
                                     let _ = tx.send(Action::ShowToast {
@@ -917,9 +969,12 @@ mod win_main {
                         let tx = self.action_tx.clone();
                         let hwnd_raw = self.hwnd.0 as isize;
                         self.runtime.spawn(async move {
-                            let popped = wal.lock().ok().and_then(|mut j| j.pop_undo().ok());
+                            let popped = wal
+                                .lock()
+                                .map_err(|_| core_ops::OpsError::Unsafe("journal locked".into()))
+                                .and_then(|mut j| j.pop_undo());
                             match popped {
-                                Some(entry) => match core_ops::execute_wal_undo(entry).await {
+                                Ok(entry) => match core_ops::execute_wal_undo(entry).await {
                                     Ok(msg) => {
                                         let _ = tx.send(Action::Refresh(PaneId::Left));
                                         let _ = tx.send(Action::Refresh(PaneId::Right));
@@ -935,10 +990,10 @@ mod win_main {
                                         });
                                     }
                                 },
-                                None => {
+                                Err(err) => {
                                     let _ = tx.send(Action::ShowToast {
-                                        level: ToastLevel::Info,
-                                        text: "Nothing to undo".to_owned(),
+                                        level: ToastLevel::Warning,
+                                        text: err.to_string(),
                                     });
                                 }
                             }
@@ -950,9 +1005,12 @@ mod win_main {
                         let tx = self.action_tx.clone();
                         let hwnd_raw = self.hwnd.0 as isize;
                         self.runtime.spawn(async move {
-                            let popped = wal.lock().ok().and_then(|mut j| j.pop_redo().ok());
+                            let popped = wal
+                                .lock()
+                                .map_err(|_| core_ops::OpsError::Unsafe("journal locked".into()))
+                                .and_then(|mut j| j.pop_redo());
                             match popped {
-                                Some(entry) => match core_ops::execute_wal_redo(entry).await {
+                                Ok(entry) => match core_ops::execute_wal_redo(entry).await {
                                     Ok(msg) => {
                                         let _ = tx.send(Action::Refresh(PaneId::Left));
                                         let _ = tx.send(Action::Refresh(PaneId::Right));
@@ -968,10 +1026,10 @@ mod win_main {
                                         });
                                     }
                                 },
-                                None => {
+                                Err(err) => {
                                     let _ = tx.send(Action::ShowToast {
-                                        level: ToastLevel::Info,
-                                        text: "Nothing to redo".to_owned(),
+                                        level: ToastLevel::Warning,
+                                        text: err.to_string(),
                                     });
                                 }
                             }

@@ -217,3 +217,20 @@ async fn publish_only_after_verification() -> Result<(), Box<dyn std::error::Err
     assert_eq!(fs::read(src)?, b"data");
     Ok(())
 }
+#[tokio::test]
+async fn failed_journal_capture_must_not_undo_an_older_action(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    let root = VfsPath::from_raw(&temp.path().to_string_lossy());
+    let path = core_ops::create_unique_folder(root.clone(), "previous".into()).await?;
+    let mut journal = core_ops::UndoJournal::new();
+    journal.try_record(core_ops::WalEntry::CreateDir { path })?;
+    assert!(journal
+        .try_record(core_ops::WalEntry::Rename {
+            from: root.join("missing"),
+            to: root.join("gone")
+        })
+        .is_err());
+    assert!(journal.pop_undo().is_err());
+    Ok(())
+}
