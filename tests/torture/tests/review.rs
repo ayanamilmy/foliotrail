@@ -1,0 +1,150 @@
+use core_model::VfsPath;
+#[tokio::test]
+async fn preserve_later_files() -> Result<(), Box<dyn std::error::Error>> {
+    let d = tempfile::tempdir()?;
+    let p = VfsPath::from_raw(&d.path().to_string_lossy());
+    let path = core_ops::create_unique_folder(p, "fresh".to_owned()).await?;
+    let added = d.path().join("fresh").join("added.txt");
+    std::fs::write(&added, b"added after creation")?;
+    let result = core_ops::execute_wal_undo(core_ops::WalEntry::CreateDir { path }).await;
+    assert!(added.exists(), "added file lost, undo result {result:?}");
+    Ok(())
+}
+#[tokio::test]
+async fn preserve_edits() -> Result<(), Box<dyn std::error::Error>> {
+    let d = tempfile::tempdir()?;
+    let f = d.path().join("note.txt");
+    std::fs::write(&f, b"original")?;
+    let dst = d.path().join("dst");
+    std::fs::create_dir(&dst)?;
+    let created = core_ops::copy_items(
+        1,
+        vec![VfsPath::from_raw(&f.to_string_lossy())],
+        VfsPath::from_raw(&dst.to_string_lossy()),
+        core_ops::ConflictPolicy::KeepBoth,
+        tokio_util::sync::CancellationToken::new(),
+        |_| {},
+    )
+    .await?;
+    let out = dst.join("note.txt");
+    std::fs::write(&out, b"edited")?;
+    let result = core_ops::execute_wal_undo(core_ops::WalEntry::Copy { created }).await;
+    assert!(out.exists(), "edited file lost, undo result {result:?}");
+    Ok(())
+}
+
+use core_ops::{execute_wal_redo, execute_wal_undo, UndoJournal, WalEntry};
+use std::{fs, path::Path};
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+fn path(p: &Path) -> VfsPath {
+    VfsPath::from_raw(&p.to_string_lossy())
+}
+
+async fn copied(src: &[&Path], dst: &Path) -> Result<UndoJournal, core_ops::OpsError> {
+    let created = core_ops::copy_items(
+        42,
+        src.iter().map(|p| path(p)).collect(),
+        path(dst),
+        core_ops::ConflictPolicy::KeepBoth,
+        tokio_util::sync::CancellationToken::new(),
+        |_| {},
+    )
+    .await?;
+    let mut journal = UndoJournal::new();
+    journal.record(WalEntry::Copy { created });
+    Ok(journal)
+}
+
+#[tokio::test]
+async fn batch_validates_every_item_and_redoes_without_source() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let a = temp.path().join("a");
+    let b = temp.path().join("b");
+    let dir = temp.path().join("out");
+    fs::create_dir(&dir)?;
+    fs::write(&a, b"old")?;
+    fs::write(&b, b"two")?;
+    let mut journal = copied(&[&a, &b], &dir).await?;
+    let first = dir.join("a");
+    let second = dir.join("b");
+    let mtime = first.metadata()?.modified()?;
+    fs::write(&first, b"NEW")?;
+    fs::File::options()
+        .write(true)
+        .open(&first)?
+        .set_modified(mtime)?;
+    assert!(execute_wal_undo(journal.pop_undo()?).await.is_err());
+    assert_eq!(fs::read(&first)?, b"NEW");
+    assert_eq!(fs::read(&second)?, b"two");
+    assert!(journal.can_undo() && !journal.can_redo());
+    fs::write(&first, b"old")?;
+    fs::File::options()
+        .write(true)
+        .open(&first)?
+        .set_modified(mtime)?;
+    let ticket = journal.pop_undo()?;
+    assert!(journal.pop_undo().is_err());
+    drop(ticket);
+    execute_wal_undo(journal.pop_undo()?).await?;
+    assert!(!first.exists() && !second.exists());
+    fs::write(&first, b"reused")?;
+    assert!(execute_wal_redo(journal.pop_redo()?).await.is_err());
+    assert!(journal.can_redo() && !journal.can_undo());
+    assert_eq!(fs::read(&first)?, b"reused");
+    fs::rename(&first, temp.path().join("foreign"))?;
+    fs::write(&a, b"changed source")?;
+    execute_wal_redo(journal.pop_redo()?).await?;
+    assert_eq!(fs::read(first)?, b"old");
+    assert_eq!(fs::read(second)?, b"two");
+    Ok(())
+}
+
+#[tokio::test]
+async fn folder_replacement_and_tree_changes_are_not_owned() -> TestResult {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let receipt = core_ops::create_unique_folder(path(root), "box".into()).await?;
+    let dir = root.join("box");
+    fs::rename(&dir, root.join("saved"))?;
+    fs::create_dir(&dir)?;
+    assert!(execute_wal_undo(WalEntry::CreateDir { path: receipt })
+        .await
+        .is_err());
+    assert!(dir.is_dir());
+    let src = root.join("project");
+    fs::create_dir(&src)?;
+    fs::write(src.join("a"), b"same")?;
+    let mut j = copied(&[&src], &dir).await?;
+    let copy = dir.join("project");
+    fs::write(copy.join("new"), b"mine")?;
+    assert!(execute_wal_undo(j.pop_undo()?).await.is_err());
+    assert_eq!(fs::read(copy.join("new"))?, b"mine");
+    fs::rename(copy.join("new"), root.join("new"))?;
+    fs::rename(copy.join("a"), root.join("old"))?;
+    fs::hard_link(src.join("a"), copy.join("a"))?;
+    assert!(execute_wal_undo(j.pop_undo()?).await.is_err());
+    assert_eq!(fs::read(src.join("a"))?, b"same");
+    Ok(())
+}
+
+#[tokio::test]
+async fn symlink_swap_is_refused() -> TestResult {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let src = root.join("a");
+    fs::write(&src, b"safe")?;
+    let dst = root.join("dst");
+    fs::create_dir(&dst)?;
+    let mut j = copied(&[&src], &dst).await?;
+    let target = dst.join("a");
+    fs::rename(&target, root.join("prior"))?;
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&src, &target)?;
+    #[cfg(windows)]
+    if std::os::windows::fs::symlink_file(&src, &target).is_err() {
+        fs::hard_link(&src, &target)?;
+    }
+    assert!(execute_wal_undo(j.pop_undo()?).await.is_err());
+    assert_eq!(fs::read(target)?, b"safe");
+    Ok(())
+}

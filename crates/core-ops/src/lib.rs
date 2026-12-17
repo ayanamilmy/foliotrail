@@ -2,7 +2,7 @@
 
 //! High-throughput async file operations engine, conflict resolver, CycleGuard, and WAL Undo/Redo.
 //!
-//! Hard invariants (`AGENTS.md` §4.1):
+//! Hard invariants (`AGENTS.md` 搂4.1):
 //! - `#![forbid(unsafe_code)]`
 //! - Never uses naive single-threaded `std::fs::copy`; streams via 1 MiB reusable buffers on
 //!   worker threads with live progress, cooperative cancellation, timestamp preservation,
@@ -15,10 +15,18 @@ use std::time::Instant;
 use core_model::{FileId, VfsPath};
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
+mod receipt;
+pub use receipt::Created;
+mod history;
+pub use history::{Ticket, UndoJournal};
 
 /// Errors emitted by transactional file operations.
 #[derive(Debug, Error)]
 pub enum OpsError {
+    #[error("unsafe undo refused: {0}")]
+    Unsafe(String),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
     #[error("file is locked by {summary}: {path}")]
     FileLocked {
         path: VfsPath,
@@ -70,13 +78,13 @@ pub struct TransferProgress {
 }
 
 /// A single recorded WAL mutation entry for cross-folder `Ctrl+Z` / `Ctrl+Y`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub enum WalEntry {
     Rename { from: VfsPath, to: VfsPath },
     BatchRename { pairs: Vec<(VfsPath, VfsPath)> },
     Move { pairs: Vec<(VfsPath, VfsPath)> },
-    Copy { created: Vec<VfsPath> },
-    CreateDir { path: VfsPath },
+    Copy { created: Vec<Created> },
+    CreateDir { path: Created },
 }
 
 impl WalEntry {
@@ -90,67 +98,6 @@ impl WalEntry {
             Self::Copy { created } => format!("Copy {} item(s)", created.len()),
             Self::CreateDir { path } => format!("New folder {}", path.file_name()),
         }
-    }
-}
-
-/// Deterministic WAL Undo/Redo journal.
-#[derive(Debug, Default, Clone)]
-pub struct UndoJournal {
-    entries: Vec<WalEntry>,
-    cursor: usize,
-}
-
-impl UndoJournal {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn record(&mut self, entry: WalEntry) {
-        self.entries.truncate(self.cursor);
-        self.entries.push(entry);
-        self.cursor = self.entries.len();
-    }
-
-    pub fn can_undo(&self) -> bool {
-        self.cursor > 0
-    }
-
-    pub fn can_redo(&self) -> bool {
-        self.cursor < self.entries.len()
-    }
-
-    pub fn peek_undo_description(&self) -> Option<String> {
-        if self.cursor == 0 {
-            return None;
-        }
-        self.entries.get(self.cursor - 1).map(WalEntry::describe)
-    }
-
-    pub fn peek_redo_description(&self) -> Option<String> {
-        self.entries.get(self.cursor).map(WalEntry::describe)
-    }
-
-    pub fn pop_undo(&mut self) -> Result<WalEntry, OpsError> {
-        if self.cursor == 0 {
-            return Err(OpsError::NothingToUndo);
-        }
-        self.cursor -= 1;
-        self.entries
-            .get(self.cursor)
-            .cloned()
-            .ok_or(OpsError::NothingToUndo)
-    }
-
-    pub fn pop_redo(&mut self) -> Result<WalEntry, OpsError> {
-        if self.cursor >= self.entries.len() {
-            return Err(OpsError::NothingToRedo);
-        }
-        let idx = self.cursor;
-        self.cursor += 1;
-        self.entries
-            .get(idx)
-            .cloned()
-            .ok_or(OpsError::NothingToRedo)
     }
 }
 
@@ -218,12 +165,12 @@ fn split_stem_ext(name: &str) -> (&str, &str) {
 }
 
 /// Creates a unique new folder (`New Folder`, `New Folder (2)`, ...) asynchronously.
-pub async fn create_unique_folder(parent: VfsPath, base_name: String) -> Result<VfsPath, OpsError> {
+pub async fn create_unique_folder(parent: VfsPath, base_name: String) -> Result<Created, OpsError> {
     tokio::task::spawn_blocking(move || {
         let target = resolve_conflict_path(&parent, &base_name, ConflictPolicy::KeepBoth)
             .ok_or_else(|| OpsError::InvalidPath(parent.as_canonical_string()))?;
         create_dir_platform(&target)?;
-        Ok(target)
+        Created::empty(target)
     })
     .await
     .map_err(|e| OpsError::Os {
@@ -276,7 +223,7 @@ pub async fn copy_items<F>(
     policy: ConflictPolicy,
     cancel: CancellationToken,
     on_progress: F,
-) -> Result<Vec<VfsPath>, OpsError>
+) -> Result<Vec<Created>, OpsError>
 where
     F: Fn(TransferProgress) + Send + Sync + 'static,
 {
@@ -318,7 +265,7 @@ where
                     finished: false,
                 });
             })?;
-            created.push(dst);
+            created.push(Created::copied(dst, src)?);
         }
 
         let elapsed = start.elapsed().as_secs_f64().max(0.01);
@@ -406,8 +353,10 @@ where
 }
 
 /// Executes a WAL Undo transition on disk (`Ctrl+Z`).
-pub async fn execute_wal_undo(entry: WalEntry) -> Result<String, OpsError> {
+pub async fn execute_wal_undo(entry: impl Into<Ticket>) -> Result<String, OpsError> {
+    let ticket = entry.into();
     tokio::task::spawn_blocking(move || {
+        let entry = ticket.start(false)?;
         let desc = entry.describe();
         match entry {
             WalEntry::Rename { from, to } => {
@@ -423,19 +372,10 @@ pub async fn execute_wal_undo(entry: WalEntry) -> Result<String, OpsError> {
                     move_platform(&to, &from)?;
                 }
             }
-            WalEntry::CreateDir { path } => {
-                let mut guard = CycleGuard::new();
-                delete_recursive_platform(&path, &mut guard)?;
-            }
-            WalEntry::Copy { created } => {
-                let mut guard = CycleGuard::new();
-                for path in created.into_iter().rev() {
-                    if path_exists(&path) {
-                        delete_recursive_platform(&path, &mut guard)?;
-                    }
-                }
-            }
+            WalEntry::CreateDir { path } => path.undo_dir()?,
+            WalEntry::Copy { created } => receipt::relocate(&created, false)?,
         }
+        ticket.commit();
         Ok(format!("Undone: {desc}"))
     })
     .await
@@ -446,8 +386,10 @@ pub async fn execute_wal_undo(entry: WalEntry) -> Result<String, OpsError> {
 }
 
 /// Executes a WAL Redo transition on disk (`Ctrl+Y`).
-pub async fn execute_wal_redo(entry: WalEntry) -> Result<String, OpsError> {
+pub async fn execute_wal_redo(entry: impl Into<Ticket>) -> Result<String, OpsError> {
+    let ticket = entry.into();
     tokio::task::spawn_blocking(move || {
+        let entry = ticket.start(true)?;
         let desc = entry.describe();
         match entry {
             WalEntry::Rename { from, to } => {
@@ -461,16 +403,10 @@ pub async fn execute_wal_redo(entry: WalEntry) -> Result<String, OpsError> {
                     move_platform(&from, &to)?;
                 }
             }
-            WalEntry::CreateDir { path } => {
-                create_dir_platform(&path)?;
-            }
-            WalEntry::Copy { .. } => {
-                return Err(OpsError::Os {
-                    code: 0,
-                    message: "Redo copy requires re-pasting from clipboard".to_owned(),
-                });
-            }
+            WalEntry::CreateDir { path } => path.redo_dir()?,
+            WalEntry::Copy { created } => receipt::relocate(&created, true)?,
         }
+        ticket.commit();
         Ok(format!("Redone: {desc}"))
     })
     .await
@@ -803,7 +739,7 @@ pub async fn compress_to_zip<F>(
     dest_zip: VfsPath,
     cancel: CancellationToken,
     on_progress: F,
-) -> Result<VfsPath, OpsError>
+) -> Result<Created, OpsError>
 where
     F: Fn(TransferProgress) + Send + Sync + 'static,
 {
@@ -838,7 +774,7 @@ fn compress_to_zip_sync<F>(
     dest_zip: &VfsPath,
     cancel: &AtomicBool,
     on_progress: &F,
-) -> Result<VfsPath, OpsError>
+) -> Result<Created, OpsError>
 where
     F: Fn(TransferProgress),
 {
@@ -848,11 +784,12 @@ where
     let final_zip = resolve_conflict_path(&parent, dest_zip.file_name(), ConflictPolicy::KeepBoth)
         .ok_or_else(|| OpsError::InvalidPath(dest_zip.as_canonical_string()))?;
 
-    let file =
-        std::fs::File::create(final_zip.to_platform_display(false)).map_err(|e| OpsError::Os {
+    let file = std::fs::File::create_new(final_zip.to_platform_display(false)).map_err(|e| {
+        OpsError::Os {
             code: e.raw_os_error().unwrap_or(0) as u32,
             message: e.to_string(),
-        })?;
+        }
+    })?;
     let mut writer = zip::ZipWriter::new(file);
     let opts = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated);
@@ -900,7 +837,7 @@ where
         bytes_per_sec: 0,
         finished: true,
     });
-    Ok(final_zip)
+    Created::file(final_zip)
 }
 
 fn zip_entry_recursive<W: std::io::Write + std::io::Seek, F>(
@@ -921,6 +858,7 @@ where
         return Err(OpsError::Cancelled);
     }
 
+    receipt::check_path(src)?;
     if is_dir_platform(src) {
         let fid = query_file_id_platform(src).unwrap_or(FileId::INVALID);
         guard.enter(src, fid)?;
@@ -1021,6 +959,7 @@ where
         return Err(OpsError::Cancelled);
     }
 
+    receipt::check_path(src)?;
     if is_dir_platform(src) {
         let fid = query_file_id_platform(src).unwrap_or(FileId::INVALID);
         guard.enter(src, fid)?;
@@ -1184,14 +1123,7 @@ fn create_dir_platform(p: &VfsPath) -> Result<(), OpsError> {
 
 #[cfg(not(windows))]
 fn move_platform(from: &VfsPath, to: &VfsPath) -> Result<(), OpsError> {
-    std::fs::rename(
-        from.to_platform_display(false),
-        to.to_platform_display(false),
-    )
-    .map_err(|e| OpsError::Os {
-        code: e.raw_os_error().unwrap_or(0) as u32,
-        message: e.to_string(),
-    })
+    receipt::rename_exclusive(from, to)
 }
 
 #[cfg(not(windows))]
@@ -1428,7 +1360,14 @@ mod tests {
         assert!(std::path::Path::new(&created.to_platform_display(false)).exists());
 
         let extract_dir = VfsPath::from_raw(&tmp.path().join("extracted").to_string_lossy());
-        let _ = extract_archive(2, created, extract_dir, CancellationToken::new(), |_| {}).await?;
+        let _ = extract_archive(
+            2,
+            created.path().clone(),
+            extract_dir,
+            CancellationToken::new(),
+            |_| {},
+        )
+        .await?;
         assert_eq!(
             std::fs::read(tmp.path().join("extracted/project/hello.txt"))?,
             b"hello foliotrait"

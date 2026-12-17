@@ -6,6 +6,8 @@
 //! - All paths are normalized to extended-length `\\?\` (or `\\?\UNC\`) before Win32 calls.
 //! - Read-only enumeration NEVER hydrates CfApi cloud placeholders or mutates `LastAccessTime`.
 
+#[cfg(windows)]
+pub mod guarded;
 pub mod path;
 
 #[cfg(windows)]
