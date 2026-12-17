@@ -36,17 +36,20 @@ fn main() {
 mod win_main {
     use std::collections::HashMap;
     use std::sync::{mpsc, Arc, Mutex};
+    use std::time::{Duration, Instant};
 
+    use app_win::i18n::UiLang;
     use app_win::layout::{
         compute_window_layout, hit_test, pane_content_height, pane_under_point, HitTarget,
+        WindowLayout,
     };
     use core_index::SearchQuery;
     use core_model::{EntryKind, VfsPath};
     use core_ops::{ConflictPolicy, UndoJournal, WalEntry};
     use core_state::{
-        Action, AppState, ClipboardMode, Effect, FocusTarget, MouseSideButton, PaletteHit, PaneId,
-        PreviewSnippet, SidebarEntry, SidebarIcon, SidebarSection, TabId, ToastLevel,
-        TransferJobSummary,
+        Action, AppState, ClipboardMode, DragState, Effect, FocusTarget, MouseSideButton,
+        PaletteHit, PaneId, PreviewSnippet, SidebarEntry, SidebarIcon, SidebarSection, TabId,
+        ToastLevel, TransferJobSummary, ViewModel,
     };
     use core_vfs::{LocalVfs, VfsBackend};
     use core_watch::{ActiveDirWatch, DEFAULT_COALESCE_WINDOW};
@@ -54,7 +57,7 @@ mod win_main {
     use tokio::runtime::Runtime;
     use tokio_util::sync::CancellationToken;
     use tracing::{error, info};
-    use ui_tokens::ThemeMode;
+    use ui_tokens::{ChromeMetrics, ThemeMode};
     use windows::core::{w, HSTRING, PCWSTR};
     use windows::Win32::Foundation::{BOOL, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
     use windows::Win32::Graphics::Dwm::{
@@ -62,7 +65,9 @@ mod win_main {
         DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
         DWMWCP_ROUND,
     };
-    use windows::Win32::Graphics::Gdi::{InvalidateRect, ScreenToClient, ValidateRect};
+    use windows::Win32::Graphics::Gdi::{
+        InvalidateRect, ScreenToClient, UpdateWindow, ValidateRect,
+    };
     use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
     use windows::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
@@ -167,6 +172,10 @@ mod win_main {
         preview_cancel: CancellationToken,
         last_preview_path: Option<VfsPath>,
         hover: Option<HitTarget>,
+        lang: UiLang,
+        cached_vm: Option<ViewModel>,
+        cached_layout: Option<(f32, f32, WindowLayout)>,
+        last_hover_paint: Instant,
         tracking_mouse: bool,
         dragging_sidebar: bool,
         dragging_scrollbar: Option<PaneId>,
@@ -232,6 +241,10 @@ mod win_main {
                     preview_cancel: CancellationToken::new(),
                     last_preview_path: None,
                     hover: None,
+                    lang: UiLang::Zh,
+                    cached_vm: None,
+                    cached_layout: None,
+                    last_hover_paint: Instant::now() - Duration::from_secs(1),
                     tracking_mouse: false,
                     dragging_sidebar: false,
                     dragging_scrollbar: None,
@@ -486,7 +499,48 @@ mod win_main {
             });
         }
 
+        fn invalidate_view_cache(&mut self) {
+            self.cached_vm = None;
+            self.cached_layout = None;
+        }
+
+        fn ensure_cached_view(&mut self) -> (&ViewModel, &WindowLayout) {
+            let (w_dip, h_dip) = self.current_viewport_dips();
+            if self.cached_vm.is_none() {
+                self.cached_vm = Some(self.state.view_model());
+                self.cached_layout = None;
+            }
+            let layout_stale = !matches!(
+                self.cached_layout,
+                Some((cw, ch, _)) if (cw - w_dip).abs() < 0.5 && (ch - h_dip).abs() < 0.5
+            );
+            if layout_stale {
+                if let Some(vm) = &self.cached_vm {
+                    self.cached_layout =
+                        Some((w_dip, h_dip, compute_window_layout(w_dip, h_dip, vm)));
+                }
+            }
+            let vm = self
+                .cached_vm
+                .get_or_insert_with(|| self.state.view_model());
+            let (_, _, layout) = self
+                .cached_layout
+                .get_or_insert_with(|| (w_dip, h_dip, compute_window_layout(w_dip, h_dip, vm)));
+            (vm, layout)
+        }
+
+        fn paint_now(&mut self) {
+            if !self.hwnd.0.is_null() {
+                // SAFETY: Marks client dirty and flushes `WM_PAINT` immediately so input never lags.
+                unsafe {
+                    let _ = InvalidateRect(self.hwnd, None, false);
+                    let _ = UpdateWindow(self.hwnd);
+                }
+            }
+        }
+
         fn dispatch_action(&mut self, action: Action) {
+            self.invalidate_view_cache();
             let had_toast = self.state.toast.clone();
             let query_menu = matches!(action, Action::OpenContextMenu { row: Some(_), .. });
             let effects = self.state.dispatch(action);
@@ -1540,7 +1594,10 @@ mod win_main {
                     (rc.bottom - rc.top).max(1) as u32,
                     dpi,
                 ) {
-                    Ok(renderer) => ctrl.renderer = Some(renderer),
+                    Ok(mut renderer) => {
+                        renderer.set_lang(ctrl.lang);
+                        ctrl.renderer = Some(renderer);
+                    }
                     Err(err) => error!(error = %err, "Failed to initialize Direct2D renderer"),
                 }
                 LRESULT(0)
@@ -1588,11 +1645,14 @@ mod win_main {
                 let mut pt = POINT { x: sx, y: sy };
                 let _ = ScreenToClient(hwnd, &mut pt);
                 let (x, y) = ctrl.dip_from_px(pt.x as f32, pt.y as f32);
-                let (w_dip, h_dip) = ctrl.current_viewport_dips();
-                let vm = ctrl.state.view_model();
-                let layout = compute_window_layout(w_dip, h_dip, &vm);
 
-                match hit_test(&layout, &vm, x, y) {
+                // Fast-path: 95% of mouse events are below the 40px titlebar -> zero allocations!
+                if y >= ChromeMetrics::TITLEBAR_HEIGHT {
+                    return LRESULT(HTCLIENT as isize);
+                }
+
+                let (vm, layout) = ctrl.ensure_cached_view();
+                match hit_test(layout, vm, x, y) {
                     Some(HitTarget::WinMaximize) => LRESULT(HTMAXBUTTON as isize),
                     Some(HitTarget::TitlebarDrag) => LRESULT(HTCAPTION as isize),
                     _ => LRESULT(HTCLIENT as isize),
@@ -1643,6 +1703,7 @@ mod win_main {
                         error!(error = %err, "Renderer resize failed");
                     }
                 }
+                ctrl.cached_layout = None;
                 let _ = InvalidateRect(hwnd, None, false);
                 LRESULT(0)
             }
@@ -1669,16 +1730,26 @@ mod win_main {
                         new_dpi.max(96.0),
                     );
                 }
+                ctrl.cached_layout = None;
                 let _ = InvalidateRect(hwnd, None, false);
                 LRESULT(0)
             }
 
             WM_PAINT => {
-                let vm = ctrl.state.view_model();
                 let hover = ctrl.hover;
-                if let Some(renderer) = &mut ctrl.renderer {
-                    if let Err(err) = renderer.render(&vm, hover) {
-                        error!(error = %err, "Direct2D frame render failed");
+                let (w_dip, h_dip) = ctrl.current_viewport_dips();
+                if ctrl.cached_vm.is_none() {
+                    ctrl.cached_vm = Some(ctrl.state.view_model());
+                    ctrl.cached_layout = None;
+                }
+                if let (Some(renderer), Some(vm)) = (&mut ctrl.renderer, &ctrl.cached_vm) {
+                    match renderer.render(vm, hover) {
+                        Ok(layout) => {
+                            ctrl.cached_layout = Some((w_dip, h_dip, layout));
+                        }
+                        Err(err) => {
+                            error!(error = %err, "Direct2D frame render failed");
+                        }
                     }
                 }
                 let _ = ValidateRect(hwnd, None);
@@ -1702,22 +1773,31 @@ mod win_main {
 
                 if ctrl.dragging_sidebar {
                     ctrl.dispatch_action(Action::ResizeSidebar(x));
+                    ctrl.paint_now();
                     return LRESULT(0);
                 }
                 if let Some(pane) = ctrl.dragging_scrollbar {
                     ctrl.scroll_from_track_y(pane, y);
+                    ctrl.paint_now();
                     return LRESULT(0);
                 }
 
-                ctrl.dispatch_action(Action::PointerMove { x, y });
+                if !matches!(ctrl.state.drag, DragState::Idle) {
+                    ctrl.dispatch_action(Action::PointerMove { x, y });
+                }
 
-                let (w_dip, h_dip) = ctrl.current_viewport_dips();
-                let vm = ctrl.state.view_model();
-                let layout = compute_window_layout(w_dip, h_dip, &vm);
-                let next_hover = hit_test(&layout, &vm, x, y);
+                let next_hover = {
+                    let (vm, layout) = ctrl.ensure_cached_view();
+                    hit_test(layout, vm, x, y)
+                };
                 if next_hover != ctrl.hover {
                     ctrl.hover = next_hover;
                     let _ = InvalidateRect(hwnd, None, false);
+                    // Paint immediately so mouse hover tracks the cursor with zero queue lag.
+                    if ctrl.last_hover_paint.elapsed() >= Duration::from_millis(6) {
+                        ctrl.last_hover_paint = Instant::now();
+                        let _ = UpdateWindow(hwnd);
+                    }
                 }
                 LRESULT(0)
             }
@@ -1819,6 +1899,13 @@ mod win_main {
                     Some(HitTarget::TogglePreviewPane) => {
                         ctrl.dispatch_action(Action::TogglePreviewPane);
                     }
+                    Some(HitTarget::ToggleLanguage) => {
+                        ctrl.lang = ctrl.lang.toggle();
+                        if let Some(renderer) = &mut ctrl.renderer {
+                            renderer.set_lang(ctrl.lang);
+                        }
+                        ctrl.paint_now();
+                    }
                     Some(HitTarget::ToggleTheme) => {
                         ctrl.dispatch_action(Action::ToggleTheme);
                     }
@@ -1864,6 +1951,7 @@ mod win_main {
                         ctrl.dispatch_action(Action::DismissContextMenu);
                     }
                 }
+                let _ = UpdateWindow(hwnd);
                 LRESULT(0)
             }
 
@@ -1910,15 +1998,16 @@ mod win_main {
                 LRESULT(0)
             }
 
-            // Right-click opens flattened context menu (`SHL-01`).
+            // Right-click opens flattened context menu (`SHL-01`) with instant synchronous paint.
             WM_RBUTTONUP => {
                 let (x_px, y_px) = mouse_coords(lparam);
                 let (x, y) = ctrl.dip_from_px(x_px, y_px);
-                let (w_dip, h_dip) = ctrl.current_viewport_dips();
-                let vm = ctrl.state.view_model();
-                let layout = compute_window_layout(w_dip, h_dip, &vm);
+                let hit = {
+                    let (vm, layout) = ctrl.ensure_cached_view();
+                    hit_test(layout, vm, x, y)
+                };
 
-                match hit_test(&layout, &vm, x, y) {
+                match hit {
                     Some(HitTarget::FileRow { pane, row }) => {
                         ctrl.dispatch_action(Action::OpenContextMenu {
                             x,
@@ -1937,6 +2026,7 @@ mod win_main {
                     }
                     _ => ctrl.dispatch_action(Action::DismissContextMenu),
                 }
+                let _ = UpdateWindow(hwnd);
                 LRESULT(0)
             }
 
@@ -1995,28 +2085,31 @@ mod win_main {
                 };
                 let _ = ScreenToClient(hwnd, &mut pt);
                 let (x, y) = ctrl.dip_from_px(pt.x as f32, pt.y as f32);
-                let (w_dip, h_dip) = ctrl.current_viewport_dips();
-                let vm = ctrl.state.view_model();
-                let layout = compute_window_layout(w_dip, h_dip, &vm);
-                let pane = pane_under_point(&layout, x, y).unwrap_or(ctrl.state.active_pane);
-                let (pl, pvm) = match pane {
-                    PaneId::Left => (&layout.left_pane, &vm.left),
-                    PaneId::Right => {
-                        if let (Some(rp), Some(rvm)) = (&layout.right_pane, &vm.right) {
-                            (rp, rvm)
-                        } else {
-                            (&layout.left_pane, &vm.left)
+                let active_fallback = ctrl.state.active_pane;
+                let (pane, step, viewport_h, content_h) = {
+                    let (vm, layout) = ctrl.ensure_cached_view();
+                    let pane = pane_under_point(layout, x, y).unwrap_or(active_fallback);
+                    let (pl, pvm) = match pane {
+                        PaneId::Left => (&layout.left_pane, &vm.left),
+                        PaneId::Right => {
+                            if let (Some(rp), Some(rvm)) = (&layout.right_pane, &vm.right) {
+                                (rp, rvm)
+                            } else {
+                                (&layout.left_pane, &vm.left)
+                            }
                         }
-                    }
+                    };
+                    let content_h = pane_content_height(pl, pvm, vm);
+                    let step = -(wheel_delta as f32 / 120.0) * (vm.density.row_height() * 3.0);
+                    (pane, step, pl.list_viewport.height(), content_h)
                 };
-                let content_h = pane_content_height(pl, pvm, &vm);
-                let step = -(wheel_delta as f32 / 120.0) * (vm.density.row_height() * 3.0);
                 ctrl.dispatch_action(Action::ScrollBy {
                     pane,
                     delta_px: step,
-                    viewport_height_px: pl.list_viewport.height(),
+                    viewport_height_px: viewport_h,
                     content_height_px: content_h,
                 });
+                let _ = UpdateWindow(hwnd);
                 LRESULT(0)
             }
 

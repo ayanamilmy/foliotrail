@@ -13,7 +13,7 @@ pub const TOOLBAR_BTN_SIZE: f32 = 28.0;
 pub const TOOLBAR_BTN_GAP: f32 = 4.0;
 pub const CRUMB_SEP_WIDTH: f32 = 14.0;
 pub const SIDEBAR_ITEM_HEIGHT: f32 = 30.0;
-pub const SIDEBAR_DRIVE_HEIGHT: f32 = 42.0;
+pub const SIDEBAR_DRIVE_HEIGHT: f32 = 56.0;
 pub const SIDEBAR_SECTION_HEIGHT: f32 = 26.0;
 pub const CONTEXT_MENU_WIDTH: f32 = 248.0;
 pub const CONTEXT_MENU_ITEM_HEIGHT: f32 = 30.0;
@@ -83,6 +83,7 @@ pub struct ToolbarLayout {
     pub btn_view_mode: RectF,
     pub btn_split: RectF,
     pub btn_preview: RectF,
+    pub btn_lang: RectF,
     pub btn_theme: RectF,
 }
 
@@ -146,6 +147,7 @@ pub enum HitTarget {
     ToggleViewMode,
     ToggleSplitPane,
     TogglePreviewPane,
+    ToggleLanguage,
     ToggleTheme,
     SidebarItem { index: usize },
     SidebarSplitter,
@@ -204,9 +206,11 @@ pub fn compute_window_layout(width: f32, height: f32, vm: &ViewModel) -> WindowL
     let btn_refresh = RectF::new(lx, cy_top, lx + TOOLBAR_BTN_SIZE, cy_bottom);
     lx += TOOLBAR_BTN_SIZE + Spacing::S8;
 
-    // Right action cluster (4 icon buttons) + instant filter box
+    // Right action cluster (5 buttons: View, Split, Preview, Lang 中/EN, Theme) + instant filter box
     let mut rx = w - Spacing::S8;
     let btn_theme = RectF::new(rx - TOOLBAR_BTN_SIZE, cy_top, rx, cy_bottom);
+    rx -= TOOLBAR_BTN_SIZE + TOOLBAR_BTN_GAP;
+    let btn_lang = RectF::new(rx - TOOLBAR_BTN_SIZE, cy_top, rx, cy_bottom);
     rx -= TOOLBAR_BTN_SIZE + TOOLBAR_BTN_GAP;
     let btn_preview = RectF::new(rx - TOOLBAR_BTN_SIZE, cy_top, rx, cy_bottom);
     rx -= TOOLBAR_BTN_SIZE + TOOLBAR_BTN_GAP;
@@ -250,6 +254,7 @@ pub fn compute_window_layout(width: f32, height: f32, vm: &ViewModel) -> WindowL
         btn_view_mode,
         btn_split,
         btn_preview,
+        btn_lang,
         btn_theme,
     };
 
@@ -844,6 +849,9 @@ pub fn hit_test(layout: &WindowLayout, vm: &ViewModel, x: f32, y: f32) -> Option
         if tb.btn_preview.contains(x, y) {
             return Some(HitTarget::TogglePreviewPane);
         }
+        if tb.btn_lang.contains(x, y) {
+            return Some(HitTarget::ToggleLanguage);
+        }
         if tb.btn_theme.contains(x, y) {
             return Some(HitTarget::ToggleTheme);
         }
@@ -1070,6 +1078,15 @@ mod tests {
                 layout.toolbar.btn_refresh.top + 6.0
             ),
             Some(HitTarget::NavRefreshOrStop)
+        );
+        assert_eq!(
+            hit_test(
+                &layout,
+                &vm,
+                layout.toolbar.btn_lang.left + 6.0,
+                layout.toolbar.btn_lang.top + 6.0
+            ),
+            Some(HitTarget::ToggleLanguage)
         );
         assert_eq!(
             hit_test(

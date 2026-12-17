@@ -33,6 +33,7 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_TEXT_RANGE, DWRITE_WORD_WRAPPING_NO_WRAP,
 };
 
+use crate::i18n::{self, UiLang};
 use crate::icons;
 use crate::layout::{
     compute_breadcrumb_chips, compute_command_palette_layout, compute_context_menu_layout,
@@ -130,6 +131,7 @@ pub struct ScenePainter {
     fmt_tnum_left: IDWriteTextFormat,
     fmt_code: IDWriteTextFormat,
     brushes: Option<ThemeBrushes>,
+    lang: UiLang,
 }
 
 impl std::fmt::Debug for ScenePainter {
@@ -247,7 +249,13 @@ impl ScenePainter {
             fmt_tnum_left,
             fmt_code,
             brushes: None,
+            lang: UiLang::En,
         })
+    }
+
+    /// Sets the active UI language (`UiLang::Zh` or `UiLang::En`) for immediate live redraw.
+    pub fn set_lang(&mut self, lang: UiLang) {
+        self.lang = lang;
     }
 
     fn ensure_brushes(
@@ -407,10 +415,11 @@ impl ScenePainter {
             } else {
                 tr.chip.right - 8.0
             };
+            let title_base = i18n::tab_or_crumb_label(self.lang, &tab.title);
             let title = if tab.loading {
-                format!("{}...", tab.title)
+                format!("{title_base}...")
             } else {
-                tab.title.clone()
+                title_base.to_owned()
             };
             self.draw_text(
                 ctx,
@@ -645,7 +654,7 @@ impl ScenePainter {
                     );
                     self.draw_text(
                         ctx,
-                        label,
+                        i18n::tab_or_crumb_label(self.lang, label),
                         if is_last {
                             &self.fmt_ui_bold
                         } else {
@@ -703,7 +712,7 @@ impl ScenePainter {
         if query.is_empty() && !search_focused {
             self.draw_text(
                 ctx,
-                "Filter folder (Ctrl+F)",
+                i18n::filter_placeholder(self.lang),
                 &self.fmt_ui_sm,
                 query_rect,
                 &b.text_muted,
@@ -781,6 +790,25 @@ impl ScenePainter {
         self.draw_icon_btn_bg(
             ctx,
             b,
+            tb.btn_lang,
+            hover == Some(HitTarget::ToggleLanguage),
+            self.lang.is_zh(),
+        );
+        self.draw_text(
+            ctx,
+            self.lang.button_label(),
+            &self.fmt_ui_center,
+            tb.btn_lang,
+            if self.lang.is_zh() {
+                &b.accent_primary
+            } else {
+                &b.text_primary
+            },
+        );
+
+        self.draw_icon_btn_bg(
+            ctx,
+            b,
             tb.btn_theme,
             hover == Some(HitTarget::ToggleTheme),
             false,
@@ -805,11 +833,7 @@ impl ScenePainter {
         for row in compute_sidebar_rows(sidebar, vm) {
             match row {
                 SidebarRowLayout::Header { section, rect } => {
-                    let title = match section {
-                        SidebarSection::Pinned => "QUICK ACCESS",
-                        SidebarSection::Drives => "THIS PC",
-                        SidebarSection::CloudAndNetwork => "CLOUD & NETWORK",
-                    };
+                    let title = i18n::sidebar_section(self.lang, section);
                     self.draw_text(ctx, title, &self.fmt_ui_section, rect, &b.text_muted);
                 }
                 SidebarRowLayout::Entry { index, rect } => {
@@ -857,17 +881,15 @@ impl ScenePainter {
                         },
                     );
 
+                    let has_space = entry.usage_ratio().is_some();
+                    let pct_w = if has_space { 34.0 } else { 0.0 };
                     let label_rect = RectF::new(
                         icon_rect.right + 8.0,
                         rect.top + 2.0,
-                        rect.right - 8.0,
+                        (rect.right - 8.0 - pct_w).max(icon_rect.right + 40.0),
                         rect.top + 24.0,
                     );
-                    let display_label = if entry.online {
-                        entry.label.clone()
-                    } else {
-                        format!("{} (Offline)", entry.label)
-                    };
+                    let display_label = i18n::sidebar_label(self.lang, &entry.label, entry.online);
                     self.draw_text(
                         ctx,
                         &display_label,
@@ -880,13 +902,42 @@ impl ScenePainter {
                         primary_brush,
                     );
 
-                    // 3px slim horizontal storage usage bar (>85% warning amber, >95% danger red)
-                    if let Some(ratio) = entry.usage_ratio() {
+                    // Per-drive remaining space: used % + 4px slim bar + explicit `free / total`
+                    if let (Some(ratio), Some(free), Some(total)) =
+                        (entry.usage_ratio(), entry.free_bytes, entry.total_bytes)
+                    {
+                        let bar_brush = if ratio >= 0.95 {
+                            &b.status_danger
+                        } else if ratio >= 0.85 {
+                            &b.status_warning
+                        } else {
+                            &b.accent_primary
+                        };
+                        let pct_str = format!("{}%", (ratio * 100.0).round() as u32);
+                        let pct_rect = RectF::new(
+                            label_rect.right,
+                            rect.top + 2.0,
+                            rect.right - 8.0,
+                            rect.top + 24.0,
+                        );
+                        self.draw_text_tnum(
+                            ctx,
+                            &pct_str,
+                            &self.fmt_tnum_right,
+                            pct_rect,
+                            if ratio >= 0.85 {
+                                bar_brush
+                            } else {
+                                &b.text_muted
+                            },
+                        );
+
+                        let bar_top = rect.top + 27.0;
                         let bar_bg = RectF::new(
                             icon_rect.right + 8.0,
-                            rect.bottom - 9.0,
+                            bar_top,
                             rect.right - 10.0,
-                            rect.bottom - 9.0 + ChromeMetrics::STORAGE_BAR_HEIGHT,
+                            bar_top + 4.0,
                         );
                         fill_rr(ctx, bar_bg, Radii::PILL, &b.border_strong);
                         let fill_w = (bar_bg.width() * ratio).max(4.0);
@@ -896,14 +947,26 @@ impl ScenePainter {
                             bar_bg.left + fill_w,
                             bar_bg.bottom,
                         );
-                        let bar_brush = if ratio >= 0.95 {
-                            &b.status_danger
-                        } else if ratio >= 0.85 {
-                            &b.status_warning
-                        } else {
-                            &b.accent_primary
-                        };
                         fill_rr(ctx, bar_fill, Radii::PILL, bar_brush);
+
+                        let cap_str = i18n::drive_capacity_line(
+                            self.lang,
+                            &format_size(free),
+                            &format_size(total),
+                        );
+                        let cap_rect = RectF::new(
+                            icon_rect.right + 8.0,
+                            bar_bg.bottom + 2.0,
+                            rect.right - 8.0,
+                            rect.bottom - 2.0,
+                        );
+                        self.draw_text_tnum(
+                            ctx,
+                            &cap_str,
+                            &self.fmt_ui_sm,
+                            cap_rect,
+                            &b.text_secondary,
+                        );
                     }
                 }
             }
@@ -946,7 +1009,7 @@ impl ScenePainter {
                 );
                 self.draw_text(
                     ctx,
-                    &tab.title,
+                    i18n::tab_or_crumb_label(self.lang, &tab.title),
                     if tab.active && pvm.active {
                         &self.fmt_ui_bold
                     } else {
@@ -994,9 +1057,9 @@ impl ScenePainter {
             self.draw_text(ctx, err, &self.fmt_ui, r, &b.status_danger);
         } else if pvm.visible_items == 0 {
             let msg = if pvm.loading {
-                "Loading directory..."
+                i18n::loading_directory(self.lang)
             } else {
-                "This folder is empty"
+                i18n::empty_folder(self.lang)
             };
             let r = RectF::new(
                 pl.list_viewport.left + 16.0,
@@ -1090,12 +1153,7 @@ impl ScenePainter {
             if hover == Some(HitTarget::SortHeader { pane: pl.pane, key }) {
                 fill_rect(ctx, rect, &b.surface_hover);
             }
-            let text = match key {
-                SortKey::Name => label_for(key, "Name"),
-                SortKey::Modified => label_for(key, "Date modified"),
-                SortKey::Extension => label_for(key, "Type"),
-                SortKey::Size => label_for(key, "Size"),
-            };
+            let text = label_for(key, i18n::column_name(self.lang, key));
             self.draw_text(ctx, &text, fmt, rect, &b.text_secondary);
         }
 
@@ -1201,8 +1259,18 @@ impl ScenePainter {
             } else {
                 let truncated = truncate_preserving_ext(row.name, max_name_chars);
                 let label = match row.cloud_status {
-                    CloudStatus::Dehydrated => format!("{truncated}  [Cloud]"),
-                    CloudStatus::Pinned => format!("{truncated}  [Pinned]"),
+                    CloudStatus::Dehydrated => {
+                        format!(
+                            "{truncated}  [{}]",
+                            i18n::cloud_tag(self.lang, CloudStatus::Dehydrated)
+                        )
+                    }
+                    CloudStatus::Pinned => {
+                        format!(
+                            "{truncated}  [{}]",
+                            i18n::cloud_tag(self.lang, CloudStatus::Pinned)
+                        )
+                    }
                     _ => truncated,
                 };
                 let text_brush = if row.is_cut {
@@ -1213,31 +1281,68 @@ impl ScenePainter {
                 self.draw_text(ctx, &label, row_fmt, name_rect, text_brush);
             }
 
-            // Date Modified column (`tnum` aligned!)
-            if pl.col_modified_end - pl.col_name_end > 40.0 && row.modified_ns > 0 {
-                let date_str = format_unix_ns(row.modified_ns);
-                self.draw_text_tnum(
-                    ctx,
-                    &date_str,
-                    &self.fmt_tnum_left,
-                    RectF::new(
-                        pl.col_name_end,
-                        y,
-                        pl.col_modified_end - Spacing::S8,
-                        y + row_h,
-                    ),
-                    &b.text_secondary,
-                );
+            // Look up matching drive capacity when browsing "This PC / Volumes" (`VfsScheme::Virtual`).
+            let drive_match = if pvm.path.is_virtual() {
+                let target_path = pvm.path.join(row.name);
+                vm.sidebar_entries
+                    .iter()
+                    .find(|e| e.section == SidebarSection::Drives && e.path == target_path)
+            } else {
+                None
+            };
+
+            // Date Modified column (or drive free/total capacity when in "This PC")
+            if pl.col_modified_end - pl.col_name_end > 40.0 {
+                if let Some(drv) = drive_match {
+                    if let (Some(free), Some(total)) = (drv.free_bytes, drv.total_bytes) {
+                        let cap_str = i18n::drive_capacity_line(
+                            self.lang,
+                            &format_size(free),
+                            &format_size(total),
+                        );
+                        self.draw_text_tnum(
+                            ctx,
+                            &cap_str,
+                            &self.fmt_tnum_left,
+                            RectF::new(
+                                pl.col_name_end,
+                                y,
+                                pl.col_modified_end - Spacing::S8,
+                                y + row_h,
+                            ),
+                            &b.text_secondary,
+                        );
+                    }
+                } else if row.modified_ns > 0 {
+                    let date_str = format_unix_ns(row.modified_ns);
+                    self.draw_text_tnum(
+                        ctx,
+                        &date_str,
+                        &self.fmt_tnum_left,
+                        RectF::new(
+                            pl.col_name_end,
+                            y,
+                            pl.col_modified_end - Spacing::S8,
+                            y + row_h,
+                        ),
+                        &b.text_secondary,
+                    );
+                }
             }
 
             // Type column
             if pl.col_type_end - pl.col_modified_end > 30.0 {
-                let kind_str = if row.kind.is_dir_like() {
-                    "Folder"
+                let kind_str = if let Some(drv) = drive_match {
+                    i18n::kind_drive(
+                        self.lang,
+                        drv.icon == core_state::SidebarIcon::RemovableDrive,
+                    )
+                } else if row.kind.is_dir_like() {
+                    i18n::kind_folder(self.lang)
                 } else if !row.extension.is_empty() {
                     row.extension
                 } else {
-                    "File"
+                    i18n::kind_file(self.lang)
                 };
                 self.draw_text(
                     ctx,
@@ -1253,8 +1358,10 @@ impl ScenePainter {
                 );
             }
 
-            // Size column (`tnum` aligned; renders both file sizes and async folder sizes!)
-            let display_size = if !row.kind.is_dir_like() {
+            // Size column (`tnum` aligned; shows file size, async folder size, or drive free space!)
+            let display_size = if let Some(drv) = drive_match {
+                drv.free_bytes.map(|free| (free, &b.accent_primary))
+            } else if !row.kind.is_dir_like() {
                 Some((row.size, &b.text_secondary))
             } else {
                 row.computed_folder_size.map(|sz| (sz, &b.text_muted))
@@ -1452,7 +1559,13 @@ impl ScenePainter {
             rect.right - Spacing::S12,
             rect.top + 30.0,
         );
-        self.draw_text(ctx, "PREVIEW", &self.fmt_ui_section, hdr, &b.text_muted);
+        self.draw_text(
+            ctx,
+            i18n::preview_header(self.lang),
+            &self.fmt_ui_section,
+            hdr,
+            &b.text_muted,
+        );
         draw_hline(
             ctx,
             rect.left,
@@ -1465,7 +1578,7 @@ impl ScenePainter {
         let Some(row) = active.focused_visible_row() else {
             self.draw_text(
                 ctx,
-                "Select a file to preview",
+                i18n::preview_empty(self.lang),
                 &self.fmt_ui_sm,
                 RectF::new(
                     rect.left + Spacing::S12,
@@ -1521,32 +1634,42 @@ impl ScenePainter {
         );
 
         let mut meta_y = name_y + 30.0;
+        let (k_kind, k_size, k_mod, k_cloud) = i18n::preview_meta_keys(self.lang);
         let meta_rows = [
             (
-                "Kind",
+                k_kind,
                 if row.kind.is_dir_like() {
-                    "Folder".to_owned()
+                    i18n::kind_folder(self.lang).to_owned()
+                } else if row.extension.is_empty() {
+                    i18n::kind_file(self.lang).to_owned()
+                } else if self.lang.is_zh() {
+                    format!("{} 文件", row.extension.to_ascii_uppercase())
                 } else {
                     format!("{} File", row.extension.to_ascii_uppercase())
                 },
             ),
             (
-                "Size",
+                k_size,
                 if row.kind.is_dir_like() {
-                    "--".to_owned()
+                    row.computed_folder_size
+                        .map(format_size)
+                        .unwrap_or_else(|| "--".to_owned())
                 } else {
                     format_size(row.size)
                 },
             ),
             (
-                "Modified",
+                k_mod,
                 if row.modified_ns > 0 {
                     format_unix_ns(row.modified_ns)
                 } else {
                     "--".to_owned()
                 },
             ),
-            ("Cloud", format!("{:?}", row.cloud_status)),
+            (
+                k_cloud,
+                i18n::cloud_tag(self.lang, row.cloud_status).to_owned(),
+            ),
         ];
         for (k, v) in meta_rows {
             self.draw_text(
@@ -1682,7 +1805,8 @@ impl ScenePainter {
         toast: &ToastMessage,
         drawer_open: bool,
     ) {
-        let est_w = (toast.text.chars().count() as f32 * 7.4 + 44.0).clamp(200.0, 520.0);
+        let toast_text = i18n::translate_toast(self.lang, &toast.text);
+        let est_w = (toast_text.chars().count() as f32 * 9.0 + 44.0).clamp(200.0, 560.0);
         let w = est_w.min(layout.width - 32.0);
         let h = 34.0;
         let left = (layout.width - w) * 0.5;
@@ -1717,7 +1841,7 @@ impl ScenePainter {
 
         self.draw_text(
             ctx,
-            &toast.text,
+            &toast_text,
             &self.fmt_ui_bold,
             RectF::new(pill.left + 28.0, pill.top, pill.right - 14.0, pill.bottom),
             &b.text_primary,
@@ -1768,7 +1892,7 @@ impl ScenePainter {
         if pal.query.is_empty() {
             self.draw_text(
                 ctx,
-                "Search files & folders instantly... (Enter to jump, Esc to close)",
+                i18n::palette_placeholder(self.lang),
                 &self.fmt_ui,
                 input_text_rect,
                 &b.text_muted,
@@ -1788,7 +1912,7 @@ impl ScenePainter {
         fill_rr(ctx, pl.badge_rect, Radii::PILL, &b.accent_subtle);
         self.draw_text(
             ctx,
-            &pal.backend_label,
+            i18n::backend_label(self.lang, &pal.backend_label),
             &self.fmt_ui_center,
             pl.badge_rect,
             &b.accent_primary,
@@ -1802,13 +1926,7 @@ impl ScenePainter {
         );
 
         if pal.results.is_empty() {
-            let msg = if pal.loading {
-                "Searching..."
-            } else if pal.query.is_empty() {
-                "Type any filename or extension to jump anywhere"
-            } else {
-                "No matching files found"
-            };
+            let msg = i18n::palette_empty_msg(self.lang, pal.loading, pal.query.is_empty());
             self.draw_text(
                 ctx,
                 msg,
@@ -1928,16 +2046,13 @@ impl ScenePainter {
         let active = vm.active_pane_vm();
 
         // Left: Total item count + selected count & exact total size (`tnum`)
-        let left_str = if active.selected_count > 0 {
-            format!(
-                "{} items   \u{00B7}   {} selected ({})",
-                format_thousands(active.visible_items),
-                format_thousands(active.selected_count),
-                format_size(active.selected_bytes)
-            )
-        } else {
-            format!("{} items", format_thousands(active.visible_items))
-        };
+        let left_str = i18n::status_items(
+            self.lang,
+            &format_thousands(active.visible_items),
+            active.selected_count,
+            &format_thousands(active.selected_count),
+            &format_size(active.selected_bytes),
+        );
         self.draw_text_tnum(
             ctx,
             &left_str,
@@ -1963,7 +2078,11 @@ impl ScenePainter {
             let pct = (job.progress.clamp(0.0, 1.0) * 100.0).round() as u32;
             let pill_label = format!(
                 "{}  {}%",
-                if job.paused { "Paused" } else { &job.title },
+                if job.paused {
+                    i18n::transfer_paused(self.lang)
+                } else {
+                    &job.title
+                },
                 pct
             );
             self.draw_text_tnum(
@@ -1977,7 +2096,7 @@ impl ScenePainter {
 
         // Right: Free disk space (`tnum`) + Density quick toggle
         if let Some(free) = active.volume_free_bytes {
-            let free_str = format!("{} free", format_size(free));
+            let free_str = i18n::status_free(self.lang, &format_size(free));
             self.draw_text_tnum(
                 ctx,
                 &free_str,
@@ -1999,7 +2118,7 @@ impl ScenePainter {
         );
         self.draw_text(
             ctx,
-            vm.density.label(),
+            i18n::density_label(self.lang, vm.density),
             &self.fmt_ui_center,
             sb.btn_density,
             &b.text_secondary,
@@ -2033,7 +2152,7 @@ impl ScenePainter {
 
         self.draw_text(
             ctx,
-            "Ctrl+Shift+P  Pause / resume     Ctrl+Shift+K  Cancel",
+            i18n::transfer_drawer_hint(self.lang),
             &self.fmt_ui_section,
             RectF::new(
                 card.left + Spacing::S12,
@@ -2138,7 +2257,7 @@ impl ScenePainter {
             };
             self.draw_text(
                 ctx,
-                &item.label,
+                i18n::context_menu_label(self.lang, cmd, &item.label),
                 &self.fmt_ui,
                 RectF::new(rect.left + 10.0, rect.top, rect.right - 96.0, rect.bottom),
                 text_brush,
@@ -2413,8 +2532,11 @@ pub fn format_size(bytes: u64) -> String {
     const KB: f64 = 1024.0;
     const MB: f64 = KB * 1024.0;
     const GB: f64 = MB * 1024.0;
+    const TB: f64 = GB * 1024.0;
     let b = bytes as f64;
-    if b >= GB {
+    if b >= TB {
+        format!("{:.2} TB", b / TB)
+    } else if b >= GB {
         format!("{:.1} GB", b / GB)
     } else if b >= MB {
         format!("{:.1} MB", b / MB)

@@ -2,6 +2,7 @@
 
 #![cfg(windows)]
 
+use app_win::i18n::UiLang;
 use app_win::layout::{HitTarget, WindowLayout};
 use app_win::paint::{PaintError, ScenePainter};
 use core_state::ViewModel;
@@ -28,8 +29,8 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_IGNORE, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory2, IDXGIAdapter1, IDXGIDevice, IDXGIFactory2, IDXGIFactory6, IDXGISurface,
-    IDXGISwapChain1, DXGI_CREATE_FACTORY_FLAGS, DXGI_GPU_PREFERENCE_MINIMUM_POWER,
+    CreateDXGIFactory2, IDXGIAdapter1, IDXGIDevice, IDXGIDevice1, IDXGIFactory2, IDXGIFactory6,
+    IDXGISurface, IDXGISwapChain1, DXGI_CREATE_FACTORY_FLAGS, DXGI_GPU_PREFERENCE_MINIMUM_POWER,
     DXGI_MWA_NO_ALT_ENTER, DXGI_PRESENT, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1,
     DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_USAGE_RENDER_TARGET_OUTPUT,
 };
@@ -70,6 +71,11 @@ impl D2DRenderer {
             unsafe { CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)) }?;
         let d3d_device = create_low_power_d3d11_device(&dxgi_factory)?;
         let dxgi_device: IDXGIDevice = d3d_device.cast()?;
+        // Minimize cursor-to-photon lag on flip-discard swap chains (default is 3 queued frames).
+        if let Ok(dxgi_dev1) = d3d_device.cast::<IDXGIDevice1>() {
+            // SAFETY: Valid DXGI device on the STA UI thread.
+            let _ = unsafe { dxgi_dev1.SetMaximumFrameLatency(1) };
+        }
 
         // SAFETY: Single-threaded D2D1 factory bound exclusively to the UI thread.
         let d2d_factory: ID2D1Factory1 =
@@ -118,6 +124,10 @@ impl D2DRenderer {
         };
         renderer.attach_backbuffer()?;
         Ok(renderer)
+    }
+
+    pub(crate) fn set_lang(&mut self, lang: UiLang) {
+        self.painter.set_lang(lang);
     }
 
     pub(crate) fn dpi(&self) -> f32 {
