@@ -519,10 +519,12 @@ impl FtEngineCore {
                     }
                 }
                 Effect::OpenFile { path } => {
-                    let vfs = Arc::clone(&self.vfs);
+                    let core = Arc::clone(self);
                     self.handle.spawn(async move {
                         if !path.is_archive() {
-                            let _ = vfs.open_default(&path).await;
+                            if let Err(err) = core.vfs.open_default(&path).await {
+                                core.show_toast(ToastLevel::Warning, format!("Open failed: {err}"));
+                            }
                         }
                     });
                 }

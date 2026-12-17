@@ -404,7 +404,7 @@ fn rename_platform_sync(from: &VfsPath, to: &VfsPath) -> Result<(), VfsError> {
 fn open_default_platform_sync(path: &VfsPath) -> Result<(), VfsError> {
     let target = path.to_platform_display(false);
     #[cfg(target_os = "macos")]
-    let program = "open";
+    let program = "/usr/bin/open";
     #[cfg(not(target_os = "macos"))]
     let program = "xdg-open";
 

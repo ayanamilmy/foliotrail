@@ -167,7 +167,6 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
         tableView.dataSource = self
         tableView.delegate = self
         tableView.target = self
-        tableView.doubleAction = #selector(handleDoubleClick(_:))
         tableView.registerForDraggedTypes([.fileURL])
         tableView.setDraggingSourceOperationMask([.copy, .move], forLocal: true)
         tableView.setDraggingSourceOperationMask([.copy], forLocal: false)
@@ -187,6 +186,10 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
                 "ctrl": ctrl,
                 "shift": shift,
             ])
+        }
+        tableView.onRowDoubleClick = { [weak self] row in
+            guard let self else { return }
+            self.activateRowOrBundle(row: row)
         }
         tableView.onMiddleClick = { [weak self] row in
             guard let self else { return }
@@ -242,11 +245,7 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
         }
         gridCanvas.onDoubleClickRow = { [weak self] row in
             guard let self else { return }
-            self.bridge.dispatch([
-                "type": "DoubleClickRow",
-                "pane": self.paneId,
-                "row": row,
-            ])
+            self.activateRowOrBundle(row: row)
         }
         let ctxMenu = NSMenu(title: "Context")
         ctxMenu.delegate = self
@@ -271,11 +270,7 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
         }
         galleryView.onActivateRow = { [weak self] row in
             guard let self else { return }
-            self.bridge.dispatch([
-                "type": "DoubleClickRow",
-                "pane": self.paneId,
-                "row": row,
-            ])
+            self.activateRowOrBundle(row: row)
         }
         rootView.addSubview(galleryView)
     }
@@ -679,10 +674,28 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
 
     // MARK: - Actions & Dynamic Flattened Context Menu
 
-    @objc private func handleDoubleClick(_ sender: Any) {
-        let row = tableView.clickedRow
-        guard row >= 0 else { return }
+    private func activateRowOrBundle(row: Int) {
+        guard let pane, row >= 0, row < pane.rows.count else {
+            bridge.dispatch(["type": "DoubleClickRow", "pane": paneId, "row": row])
+            return
+        }
+        let item = pane.rows[row]
+        if !pane.is_archive && item.is_dir && item.name.lowercased().hasSuffix(".app") {
+            let url = URL(fileURLWithPath: pane.fullPath(for: item))
+            NSWorkspace.shared.open(url)
+            return
+        }
+        if pane.is_archive && !item.is_dir {
+            // Double-clicking a file inside an archive opens the live preview pane
+            bridge.dispatch(["type": "ToggleQuickPreview"])
+            return
+        }
         bridge.dispatch(["type": "DoubleClickRow", "pane": paneId, "row": row])
+    }
+
+    @objc private func ctxShowPackageContents() {
+        guard let pane, let item = pane.focusedItem else { return }
+        bridge.dispatch(["type": "Navigate", "pane": paneId, "path": pane.fullPath(for: item)])
     }
 
     @objc private func handleSelectTab(_ sender: NSButton) {
@@ -695,7 +708,11 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
     }
 
     @objc private func ctxOpen() {
-        bridge.dispatch(["type": "ActivateFocusedRow", "pane": paneId])
+        if let row = pane?.focused_row {
+            activateRowOrBundle(row: row)
+        } else {
+            bridge.dispatch(["type": "ActivateFocusedRow", "pane": paneId])
+        }
     }
 
     @objc private func ctxOpenNewTab() {
@@ -882,6 +899,9 @@ extension PaneViewController: NSMenuDelegate {
                 #selector(ctxOpen),
                 "arrow.up.forward.app"
             )
+            if !pane.is_archive && item.is_dir && item.name.lowercased().hasSuffix(".app") {
+                add(L10n.t("显示包内容", "Show Package Contents"), #selector(ctxShowPackageContents), "shippingbox")
+            }
             if item.is_dir || (item.is_archive && !pane.is_archive) {
                 add(L10n.t("在新标签页中打开", "Open in New Tab"), #selector(ctxOpenNewTab), "plus.square.on.square")
             }
@@ -934,6 +954,7 @@ extension PaneViewController: NSMenuDelegate {
 
 private final class FolioTableView: NSTableView {
     var onRowClick: ((Int, NSEvent.ModifierFlags) -> Void)?
+    var onRowDoubleClick: ((Int) -> Void)?
     var onMiddleClick: ((Int) -> Void)?
     var onEmptyClick: (() -> Void)?
 
@@ -942,8 +963,8 @@ private final class FolioTableView: NSTableView {
         let row = self.row(at: pt)
         if row >= 0 {
             onRowClick?(row, event.modifierFlags)
-            if event.clickCount == 2, let target = self.target, let action = self.doubleAction {
-                NSApp.sendAction(action, to: target, from: self)
+            if event.clickCount == 2 {
+                onRowDoubleClick?(row)
                 return
             }
             // Allow native AppKit drag-out when user drags a row!
