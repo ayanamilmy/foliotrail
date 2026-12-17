@@ -1646,6 +1646,93 @@ final class MainWindowController: NSWindowController, NSTextFieldDelegate, NSSea
 
     // MARK: - Menu / Button Actions
 
+    func applySnapshotOptions(dark: Bool?, dual: Bool?, preview: Bool?, selectRow: Int?) {
+        if let dark {
+            bridge.dispatch(["type": "SetTheme", "dark": dark])
+        }
+        if let dual {
+            let currentlyDual = (latestVM?.right != nil)
+            if dual != currentlyDual {
+                bridge.dispatch(["type": "ToggleDualPane"])
+            }
+        }
+        if let preview {
+            let currentlyOpen = latestVM?.preview_pane_open ?? false
+            if preview != currentlyOpen {
+                bridge.dispatch(["type": "TogglePreviewPane"])
+            }
+        }
+        if let row = selectRow {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
+                self?.bridge.dispatch([
+                    "type": "ClickRow",
+                    "pane": "left",
+                    "row": row,
+                    "ctrl": false,
+                    "shift": false,
+                ])
+            }
+        }
+    }
+
+    func captureWindowPNG(to outputPath: String) {
+        guard let window, let contentView = window.contentView else { return }
+        contentView.layoutSubtreeIfNeeded()
+        contentView.displayIfNeeded()
+        let bounds = contentView.bounds
+        guard let rep = contentView.bitmapImageRepForCachingDisplay(in: bounds) else { return }
+        contentView.cacheDisplay(in: bounds, to: rep)
+
+        // Wrap with clean macOS window shadow & rounded corners + traffic light dots for crisp README presentation
+        let scale = window.backingScaleFactor
+        let pxW = Int(bounds.width * scale)
+        let pxH = Int(bounds.height * scale)
+        guard let outRep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: pxW,
+            pixelsHigh: pxH,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else { return }
+        outRep.size = bounds.size
+
+        NSGraphicsContext.saveGraphicsState()
+        if let ctx = NSGraphicsContext(bitmapImageRep: outRep) {
+            NSGraphicsContext.current = ctx
+            let clip = NSBezierPath(roundedRect: bounds, xRadius: 12, yRadius: 12)
+            clip.addClip()
+            rep.draw(in: bounds)
+
+            // Draw native macOS traffic lights in the top-left titlebar corner (since contentView sits beneath window chrome)
+            let dots: [(CGFloat, NSColor)] = [
+                (20, NSColor(srgbRed: 1.0, green: 0.37, blue: 0.34, alpha: 1.0)),
+                (40, NSColor(srgbRed: 1.0, green: 0.74, blue: 0.18, alpha: 1.0)),
+                (60, NSColor(srgbRed: 0.15, green: 0.79, blue: 0.25, alpha: 1.0)),
+            ]
+            let y = bounds.height - 26
+            for (x, col) in dots {
+                col.setFill()
+                NSBezierPath(ovalIn: NSRect(x: x - 6, y: y, width: 12, height: 12)).fill()
+            }
+
+            // Crisp hairline window border
+            NSColor.white.withAlphaComponent(latestVM?.dark_mode == true ? 0.12 : 0.0).setStroke()
+            let border = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 12, yRadius: 12)
+            border.lineWidth = 1
+            border.stroke()
+        }
+        NSGraphicsContext.restoreGraphicsState()
+
+        if let data = outRep.representation(using: .png, properties: [:]) {
+            try? data.write(to: URL(fileURLWithPath: outputPath))
+        }
+    }
+
     @objc func actToggleSidebar() { bridge.dispatch(["type": "ToggleSidebar"]) }
     @objc func actGoBack() { if let p = latestVM?.active_pane { bridge.dispatch(["type": "GoBack", "pane": p]) } }
     @objc func actGoForward() { if let p = latestVM?.active_pane { bridge.dispatch(["type": "GoForward", "pane": p]) } }

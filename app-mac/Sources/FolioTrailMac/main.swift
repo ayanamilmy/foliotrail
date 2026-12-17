@@ -6,7 +6,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var mainWindow: MainWindowController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        let args = Array(CommandLine.arguments.dropFirst())
+        let rawArgs = Array(CommandLine.arguments.dropFirst())
+        var snapshotPath: String?
+        var forceDark: Bool?
+        var forceDual: Bool?
+        var forcePreview: Bool?
+        var selectRow: Int?
+        var pathArgs: [String] = []
+
+        var i = 0
+        while i < rawArgs.count {
+            switch rawArgs[i] {
+            case "--snapshot":
+                if i + 1 < rawArgs.count {
+                    snapshotPath = rawArgs[i + 1]
+                    i += 2
+                    continue
+                }
+            case "--lang":
+                if i + 1 < rawArgs.count {
+                    if let lang = AppLanguage(rawValue: rawArgs[i + 1]) {
+                        L10n.current = lang
+                    }
+                    i += 2
+                    continue
+                }
+            case "--dark": forceDark = true
+            case "--light": forceDark = false
+            case "--dual": forceDual = true
+            case "--single": forceDual = false
+            case "--preview": forcePreview = true
+            case "--select":
+                if i + 1 < rawArgs.count {
+                    selectRow = Int(rawArgs[i + 1])
+                    i += 2
+                    continue
+                }
+            default:
+                if !rawArgs[i].hasPrefix("--") {
+                    pathArgs.append(rawArgs[i])
+                }
+            }
+            i += 1
+        }
+
         let ud = UserDefaults.standard
         let savedLeft = ud.string(forKey: "ft.lastLeftPath").flatMap {
             FileManager.default.fileExists(atPath: $0) ? $0 : nil
@@ -14,8 +57,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let savedRight = ud.string(forKey: "ft.lastRightPath").flatMap {
             FileManager.default.fileExists(atPath: $0) ? $0 : nil
         }
-        let leftPath = args.first ?? savedLeft
-        let rightPath = (args.count > 1 ? args[1] : nil) ?? savedRight
+        let leftPath = pathArgs.first ?? savedLeft
+        let rightPath = (pathArgs.count > 1 ? pathArgs[1] : nil) ?? savedRight
 
         let engine = EngineBridge(leftPath: leftPath, rightPath: rightPath)
         self.bridge = engine
@@ -30,6 +73,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         wc.showWindow(nil)
         NSApp.activate(ignoringOtherApps: true)
+
+        if let outPath = snapshotPath {
+            wc.applySnapshotOptions(dark: forceDark, dual: forceDual, preview: forcePreview, selectRow: selectRow)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
+                wc.captureWindowPNG(to: outPath)
+                NSApp.terminate(nil)
+            }
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {

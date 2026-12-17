@@ -56,6 +56,10 @@ fn plain(m: &fs::Metadata) -> bool {
 
 pub(super) fn check_path(p: &VfsPath) -> Result<(), OpsError> {
     for a in native(p)?.ancestors() {
+        #[cfg(target_os = "macos")]
+        if matches!(a.to_str(), Some("/var" | "/tmp" | "/etc")) {
+            continue;
+        }
         if !plain(&fs::symlink_metadata(a)?) {
             return Err(unsafe_path(p));
         }

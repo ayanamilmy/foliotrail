@@ -42,8 +42,8 @@ jobs:
           -p core-ops -p core-watch -p core-index -p core-media -p core-plugin
 
   macos:
-    name: macOS 14 (Rust Core + ffi-mac C-ABI + Swift AppKit Shell)
-    runs-on: macos-14
+    name: macOS (Rust Core + ffi-mac C-ABI + Swift AppKit Shell)
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

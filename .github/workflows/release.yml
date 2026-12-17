@@ -1,0 +1,88 @@
+name: Release FolioTrail (macOS + Windows)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v2.0.0-alpha.1)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-macos:
+    name: Build macOS Apple Silicon (.app.zip)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build FolioTrail.app
+        run: |
+          chmod +x app-mac/build-mac.sh
+          ./app-mac/build-mac.sh
+      - name: Package macOS release zip
+        run: |
+          mkdir -p dist
+          ditto -c -k --sequesterRsrc --keepParent target/FolioTrail.app dist/FolioTrail-macOS-arm64.zip
+          shasum -a 256 dist/FolioTrail-macOS-arm64.zip > dist/FolioTrail-macOS-arm64.zip.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-macos
+          path: dist/*
+
+  build-windows:
+    name: Build Windows x64 (.zip)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build release binaries
+        run: cargo build --release -p app-win -p shell-host-win -p elev-worker-win
+      - name: Package Windows release zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/FolioTrail-Windows-x64 | Out-Null
+          Copy-Item target/release/app-win.exe dist/FolioTrail-Windows-x64/FolioTrail.exe
+          Copy-Item target/release/shell-host-win.exe dist/FolioTrail-Windows-x64/
+          Copy-Item target/release/elev-worker-win.exe dist/FolioTrail-Windows-x64/
+          Copy-Item LICENSE, README.md, README.zh-CN.md dist/FolioTrail-Windows-x64/
+          Compress-Archive -Path dist/FolioTrail-Windows-x64/* -DestinationPath dist/FolioTrail-Windows-x64.zip -Force
+          (Get-FileHash dist/FolioTrail-Windows-x64.zip -Algorithm SHA256).Hash.ToLower() + "  FolioTrail-Windows-x64.zip" | Out-File -Encoding ascii dist/FolioTrail-Windows-x64.zip.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-windows
+          path: |
+            dist/FolioTrail-Windows-x64.zip
+            dist/FolioTrail-Windows-x64.zip.sha256
+
+  publish:
+    name: Publish GitHub Release
+    needs: [build-macos, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" release-assets/* --clobber
+          else
+            gh release create "$TAG_NAME" release-assets/* \
+              --title "FolioTrail $TAG_NAME" \
+              --generate-notes \
+              --prerelease
+          fi

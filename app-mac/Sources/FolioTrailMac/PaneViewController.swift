@@ -160,6 +160,7 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
         tableView.style = .plain
         tableView.usesAlternatingRowBackgroundColors = false
         tableView.selectionHighlightStyle = .none
+        tableView.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
         tableView.intercellSpacing = NSSize(width: 8, height: 0)
         tableView.rowHeight = currentRowHeight
         tableView.allowsMultipleSelection = true
@@ -314,6 +315,9 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
         rootView.layer?.borderWidth = isDualPane ? 1 : 0
         rootView.layer?.borderColor = (pane.active ? tokens.accent_primary.withAlpha(0.55) : tokens.border_subtle.nsColor).cgColor
 
+        if isDualPane != prevDual, let nameCol = tableView.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier("name")) {
+            nameCol.width = isDualPane ? 210 : 360
+        }
         if isDualPane || prevDual {
             updateTabStrip(pane: pane, tokens: tokens, visible: isDualPane)
         }

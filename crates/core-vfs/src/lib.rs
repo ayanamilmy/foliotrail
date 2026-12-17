@@ -436,6 +436,10 @@ fn list_volumes_platform_sync() -> Vec<VolumeInfo> {
                 continue;
             }
             let full = format!("/Volumes/{name}");
+            // Skip macOS's `/Volumes/Macintosh HD` symlink pointing to `/` so root volume isn't duplicated.
+            if std::fs::read_link(&full).is_ok_and(|target| target == std::path::Path::new("/")) {
+                continue;
+            }
             let (free_bytes, total_bytes) =
                 query_volume_space_platform_sync(&VfsPath::from_raw(&full)).unwrap_or((0, 0));
             out.push(VolumeInfo {
