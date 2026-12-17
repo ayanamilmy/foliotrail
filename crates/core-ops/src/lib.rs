@@ -558,10 +558,7 @@ where
 
     let os_archive = archive_path.to_platform_display(false);
     let os_dest = dest_dir.to_platform_display(false);
-    std::fs::create_dir_all(&os_dest).map_err(|e| OpsError::Os {
-        code: e.raw_os_error().unwrap_or(0) as u32,
-        message: e.to_string(),
-    })?;
+    ensure_plain_directory(std::path::Path::new(&os_dest))?;
 
     let title = format!("Extracting {}", archive_path.file_name());
     let start = Instant::now();
@@ -591,6 +588,11 @@ where
                 code: 0,
                 message: e.to_string(),
             })?;
+            if !entry.header().entry_type().is_dir() && !entry.header().entry_type().is_file() {
+                return Err(OpsError::Unsafe(
+                    "unsupported TAR link or special entry".into(),
+                ));
+            }
             let rel = entry.path().map_err(|e| OpsError::Os {
                 code: 0,
                 message: e.to_string(),
@@ -601,27 +603,31 @@ where
             }
             let out_path = std::path::Path::new(&os_dest).join(&safe_rel);
             if entry.header().entry_type().is_dir() {
-                std::fs::create_dir_all(&out_path).map_err(|e| OpsError::Os {
-                    code: e.raw_os_error().unwrap_or(0) as u32,
-                    message: e.to_string(),
-                })?;
+                ensure_plain_directory(std::path::Path::new(&out_path))?;
             } else if entry.header().entry_type().is_file() {
                 if let Some(parent) = out_path.parent() {
-                    std::fs::create_dir_all(parent).map_err(|e| OpsError::Os {
-                        code: e.raw_os_error().unwrap_or(0) as u32,
-                        message: e.to_string(),
-                    })?;
+                    ensure_plain_directory(std::path::Path::new(parent))?;
                 }
-                let mut out_file = std::fs::File::create(&out_path).map_err(|e| OpsError::Os {
-                    code: e.raw_os_error().unwrap_or(0) as u32,
-                    message: e.to_string(),
-                })?;
-                let copied =
-                    std::io::copy(&mut entry, &mut out_file).map_err(|e| OpsError::Os {
+                let mut out_file =
+                    std::fs::File::create_new(&out_path).map_err(|e| OpsError::Os {
                         code: e.raw_os_error().unwrap_or(0) as u32,
                         message: e.to_string(),
                     })?;
-                bytes_done = bytes_done.saturating_add(copied);
+                let mut chunk = [0; 65536];
+                loop {
+                    if cancel.load(Ordering::Relaxed) {
+                        return Err(OpsError::Cancelled);
+                    }
+                    let n = entry.read(&mut chunk)?;
+                    if n == 0 {
+                        break;
+                    }
+                    bytes_done = bytes_done.saturating_add(n as u64);
+                    if bytes_done > 64 << 30 {
+                        return Err(OpsError::Unsafe("64 GiB extraction limit".into()));
+                    }
+                    out_file.write_all(&chunk[..n])?;
+                }
                 let bps = (bytes_done as f64 / start.elapsed().as_secs_f64().max(0.01)) as u64;
                 on_progress(TransferProgress {
                     job_id,
@@ -658,21 +664,16 @@ where
             }
             let out_path = std::path::Path::new(&os_dest).join(&safe_rel);
             if entry.is_dir() || entry.name().ends_with('/') {
-                std::fs::create_dir_all(&out_path).map_err(|e| OpsError::Os {
-                    code: e.raw_os_error().unwrap_or(0) as u32,
-                    message: e.to_string(),
-                })?;
+                ensure_plain_directory(std::path::Path::new(&out_path))?;
             } else {
                 if let Some(parent) = out_path.parent() {
-                    std::fs::create_dir_all(parent).map_err(|e| OpsError::Os {
+                    ensure_plain_directory(std::path::Path::new(parent))?;
+                }
+                let mut out_file =
+                    std::fs::File::create_new(&out_path).map_err(|e| OpsError::Os {
                         code: e.raw_os_error().unwrap_or(0) as u32,
                         message: e.to_string(),
                     })?;
-                }
-                let mut out_file = std::fs::File::create(&out_path).map_err(|e| OpsError::Os {
-                    code: e.raw_os_error().unwrap_or(0) as u32,
-                    message: e.to_string(),
-                })?;
                 loop {
                     if cancel.load(Ordering::Relaxed) {
                         return Err(OpsError::Cancelled);
@@ -683,6 +684,9 @@ where
                     })?;
                     if n == 0 {
                         break;
+                    }
+                    if bytes_done.saturating_add(n as u64) > 64 << 30 {
+                        return Err(OpsError::Unsafe("64 GiB extraction limit".into()));
                     }
                     out_file.write_all(&buf[..n]).map_err(|e| OpsError::Os {
                         code: e.raw_os_error().unwrap_or(0) as u32,
@@ -714,14 +718,55 @@ where
     Ok(dest_dir.clone())
 }
 
+fn ensure_plain_directory(dir: &std::path::Path) -> Result<(), OpsError> {
+    let path = VfsPath::from_raw(
+        dir.to_str()
+            .ok_or_else(|| OpsError::Unsafe("non-Unicode destination".into()))?,
+    );
+    if !dir.is_absolute() {
+        return Err(OpsError::InvalidPath(path.as_canonical_string()));
+    }
+    if !dir.try_exists()? {
+        let parent = dir
+            .parent()
+            .ok_or_else(|| OpsError::InvalidPath(path.as_canonical_string()))?;
+        ensure_plain_directory(parent)?;
+        std::fs::create_dir(dir)?;
+    }
+    receipt::check_path(&path)
+}
+
 fn sanitize_relative_path(raw: &str) -> Result<std::path::PathBuf, OpsError> {
     let normalized = raw.replace('\\', "/");
     let mut out = std::path::PathBuf::new();
+    if normalized.starts_with('/')
+        || normalized.len() > 32767
+        || normalized.split('/').count() > 256
+    {
+        return Err(OpsError::InvalidPath(raw.into()));
+    }
     for part in normalized.split('/') {
         if part.is_empty() || part == "." {
             continue;
         }
-        if part == ".." || part.contains(':') {
+        let stem = part
+            .split('.')
+            .next()
+            .unwrap_or_default()
+            .trim_end()
+            .to_ascii_uppercase();
+        if part.ends_with(['.', ' '])
+            || part
+                .chars()
+                .any(|c| c.is_control() || "<>:\"|?*".contains(c))
+            || matches!(
+                stem.as_str(),
+                "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+            )
+            || (stem.starts_with("COM") || stem.starts_with("LPT"))
+                && stem.chars().count() == 4
+                && stem.ends_with(|c: char| c.is_numeric())
+        {
             return Err(OpsError::InvalidPath(format!(
                 "Blocked unsafe archive path: {raw}"
             )));
@@ -1343,6 +1388,48 @@ mod tests {
         assert_eq!(std::fs::read(&a)?, b"beta");
         assert_eq!(std::fs::read(&b)?, b"alpha");
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn extraction_refuses_overwrite() -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let src = temp.path().join("note");
+        std::fs::write(&src, b"old")?;
+        let v = |p: &std::path::Path| VfsPath::from_raw(&p.to_string_lossy());
+        let archive = compress_to_zip(
+            1,
+            vec![v(&src)],
+            v(&temp.path().join("note.zip")),
+            CancellationToken::new(),
+            |_| {},
+        )
+        .await?;
+        std::fs::write(&src, b"new")?;
+        let result = extract_archive(
+            2,
+            archive.path().clone(),
+            v(temp.path()),
+            CancellationToken::new(),
+            |_| {},
+        )
+        .await;
+        assert_eq!(std::fs::read(src)?, b"new");
+        assert!(result.is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn extraction_refuses_absolute_and_device_names() {
+        for name in [
+            "/absolute",
+            "dir/CON.txt",
+            "sub/.. /escape",
+            "a:b",
+            "dir/NUL",
+            "../escape",
+        ] {
+            assert!(super::sanitize_relative_path(name).is_err(), "{name}");
+        }
     }
 
     #[tokio::test]
