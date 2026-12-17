@@ -57,3 +57,6 @@ pub fn sniff_media_header(bytes: &[u8]) -> Result<DetectedMediaKind, MediaError>
     }
     Ok(DetectedMediaKind::Unknown)
 }
+
+mod raster;
+pub use raster::{thumbnail, Thumbnail};

@@ -8,6 +8,7 @@
 
 #[cfg(windows)]
 pub mod guarded;
+pub mod ipc;
 pub mod path;
 
 #[cfg(windows)]

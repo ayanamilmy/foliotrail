@@ -1,22 +1,52 @@
-//! Out-of-process Windows COM / Shell Extension Sandbox Host.
-//!
-//! All third-party `IContextMenu`, `IExplorerCommand`, `IThumbnailProvider`, and OLE drag/drop
-//! shell DLLs execute exclusively inside this isolated process over framed async IPC with
-//! strict per-request timeouts (default 1500ms) so crashes or deadlocks never affect `app-win`.
+//! Disposable STA helper. Binary frames only on stdout; no shell pointers cross IPC.
+use os_win::ipc::{self, Reply, Request};
+use std::{io, path::PathBuf};
 
-use tracing::info;
+#[cfg(windows)]
+mod context;
 
-fn main() {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .init();
-
-    info!(
-        component = "shell-host-win",
-        apartment = "COINIT_APARTMENTTHREADED",
-        "FolioTrail COM sandbox host ready (IPC loop pending Phase 1.2)"
-    );
+fn handle(request: Request) -> Result<Reply, Box<dyn std::error::Error>> {
+    match request {
+        Request::Ping => Ok(Reply::Ok),
+        #[cfg(debug_assertions)]
+        Request::Delay => {
+            std::thread::sleep(std::time::Duration::from_secs(5));
+            Ok(Reply::Ok)
+        }
+        Request::Thumbnail { path, edge } => {
+            if !path.is_absolute() {
+                return Err(io::Error::other("absolute path required").into());
+            }
+            let cache = std::env::var_os("FOLIOTRAIL_PROFILE")
+                .map(PathBuf::from)
+                .or_else(|| {
+                    std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("FolioTrail"))
+                })
+                .ok_or_else(|| io::Error::other("cache unavailable"))?
+                .join("thumbnails");
+            #[cfg(windows)]
+            let id = os_win::query_file_id_sync(&core_model::VfsPath::from_raw(
+                &path.to_string_lossy(),
+            ))?;
+            #[cfg(not(windows))]
+            let id = core_model::FileId::INVALID;
+            let t = core_media::thumbnail(&path, id, edge, &cache)?;
+            Ok(Reply::Pixels {
+                width: t.width,
+                height: t.height,
+                bgra: t.bgra,
+            })
+        }
+        #[cfg(windows)]
+        Request::Menu(path) => context::query(&path, None),
+        #[cfg(windows)]
+        Request::Invoke { path, verb } => context::query(&path, Some(&verb)),
+        #[cfg(not(windows))]
+        _ => Err(io::Error::other("requires Windows").into()),
+    }
+}
+fn main() -> io::Result<()> {
+    let input = ipc::read(io::stdin().lock())?;
+    let reply = handle(input).unwrap_or_else(|e| Reply::Error(e.to_string()));
+    ipc::write(io::stdout().lock(), &reply)
 }
