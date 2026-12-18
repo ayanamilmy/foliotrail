@@ -35,7 +35,24 @@ pub(crate) fn list_archive_dir_sync(
     let host_os = host.to_platform_display(false);
     let lower = host_os.to_ascii_lowercase();
 
-    let children = if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") {
+    let children = if external(&lower) {
+        let listing = run_reader(&host_os, None, 32 * 1024 * 1024, cancel)?;
+        let mut children = BTreeMap::new();
+        for entry in std::str::from_utf8(&listing)
+            .map_err(|_| VfsError::InvalidPath(host_os.clone()))?
+            .lines()
+        {
+            if entry == "." || entry == "./" {
+                continue;
+            }
+            let name = entry.trim_start_matches("./").trim_end_matches('/');
+            if name.split('/').any(|s| !crate::valid_leaf(s)) {
+                continue;
+            }
+            record_archive_entry(&mut children, entry, entry.ends_with('/'), 0, 0, &prefix);
+        }
+        children
+    } else if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") {
         list_tar_gz(&host_os, &prefix, cancel)?
     } else if lower.ends_with(".tar") {
         list_tar(&host_os, &prefix, cancel)?
@@ -82,6 +99,19 @@ pub fn read_archive_entry_head_sync(path: &VfsPath, max_bytes: usize) -> Result<
     let host_os = host.to_platform_display(false);
     let lower = host_os.to_ascii_lowercase();
 
+    if external(&lower) {
+        if target_norm.contains(['*', '?', '[', ']'])
+            || target_norm.split('/').any(|s| !crate::valid_leaf(s))
+        {
+            return Err(VfsError::InvalidPath(target_norm));
+        }
+        return run_reader(
+            &host_os,
+            Some(&target_norm),
+            max_bytes.min(8 * 1024 * 1024),
+            &AtomicBool::new(false),
+        );
+    }
     if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") {
         let file = open_file(&host_os)?;
         let gz = GzDecoder::new(file);
@@ -116,6 +146,95 @@ pub fn read_archive_entry_head_sync(path: &VfsPath, max_bytes: usize) -> Result<
     }
 }
 
+fn external(name: &str) -> bool {
+    [".7z", ".rar", ".iso"].iter().any(|e| name.ends_with(e))
+}
+#[cfg(windows)]
+fn reader() -> std::process::Command {
+    os_win::archive_reader()
+}
+#[cfg(target_os = "macos")]
+fn reader() -> std::process::Command {
+    std::process::Command::new("/usr/bin/tar")
+}
+#[cfg(not(any(windows, target_os = "macos")))]
+fn reader() -> std::process::Command {
+    std::process::Command::new("/usr/bin/bsdtar")
+}
+
+// No shell, no extraction to disk, no inherited stdin or password prompts.
+fn run_reader(
+    host: &str,
+    entry: Option<&str>,
+    limit: usize,
+    cancel: &AtomicBool,
+) -> Result<Vec<u8>, VfsError> {
+    use std::{
+        process::Stdio,
+        time::{Duration, Instant},
+    };
+    let failure = |msg: &str| VfsError::Os {
+        code: 0,
+        message: format!("bsdtar: {msg}"),
+    };
+    if cancel.load(Ordering::Relaxed) {
+        return Err(VfsError::Cancelled);
+    }
+    let mut cmd = reader();
+    cmd.arg(if entry.is_some() { "-xOf" } else { "-tf" })
+        .arg(host);
+    if let Some(name) = entry {
+        cmd.arg("--").arg(name);
+    }
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|e| failure(&e.to_string()))?;
+    let Some(pipe) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(failure("pipe unavailable"));
+    };
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        pipe.take(limit as u64 + 1)
+            .read_to_end(&mut buf)
+            .map(|_| buf)
+    });
+    let start = Instant::now();
+    let status = loop {
+        if let Ok(Some(status)) = child.try_wait() {
+            break status;
+        }
+        if start.elapsed() >= Duration::from_secs(8) || cancel.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = reader.join();
+            return Err(if cancel.load(Ordering::Relaxed) {
+                VfsError::Cancelled
+            } else {
+                failure("timeout")
+            });
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let data = reader
+        .join()
+        .map_err(|_| failure("read failed"))?
+        .map_err(|e| failure(&e.to_string()))?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err(VfsError::Cancelled);
+    }
+    if data.len() > limit && entry.is_some() {
+        return Ok(data[..limit].to_vec());
+    }
+    if !status.success() || data.len() > limit {
+        return Err(failure("unsupported, damaged, oversized or timed out"));
+    }
+    Ok(data)
+}
 fn read_tar_entry_head<R: Read>(
     reader: R,
     target_norm: &str,
@@ -350,6 +469,31 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    #[cfg(windows)]
+    fn libarchive_fixtures() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        std::fs::write(dir.path().join("sample"), b"data")?;
+        for (format, ext) in [("7zip", "7z"), ("iso9660", "iso")] {
+            let file = dir.path().join(format!("test.{ext}"));
+            assert!(reader()
+                .current_dir(dir.path())
+                .arg("-cf")
+                .arg(&file)
+                .args(["--format", format, "sample"])
+                .status()?
+                .success());
+            let root = VfsPath::archive_root(&VfsPath::from_raw(&file.to_string_lossy()));
+            let list = list_archive_dir_sync(&root, &AtomicBool::new(false))?;
+            assert_eq!(list.len(), 1);
+            assert_eq!(
+                read_archive_entry_head_sync(&root.join("sample"), 2)?,
+                b"da"
+            );
+            assert!(list_archive_dir_sync(&root, &AtomicBool::new(true)).is_err());
+        }
+        Ok(())
+    }
     #[test]
     fn browses_nested_zip_and_reads_entry_head() -> Result<(), Box<dyn std::error::Error>> {
         let tmp = tempfile::tempdir()?;

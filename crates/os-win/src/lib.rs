@@ -80,3 +80,16 @@ pub use watch::{start_directory_watcher, WinDirWatcher, WinWatchEvent};
 pub fn compare_names_natural(a: &str, b: &str) -> std::cmp::Ordering {
     core_model::natural_cmp(a, b)
 }
+
+#[cfg(windows)]
+pub fn archive_reader() -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+    let mut cmd = std::process::Command::new(
+        std::path::PathBuf::from(
+            std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into()),
+        )
+        .join(r"System32\tar.exe"),
+    );
+    cmd.creation_flags(0x08000000);
+    cmd
+}
