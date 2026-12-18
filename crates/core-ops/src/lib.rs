@@ -1404,6 +1404,14 @@ fn open_properties_platform(p: &VfsPath) -> Result<(), OpsError> {
     }
 }
 
+/// Run in a blocking worker, before acquiring the journal reservation.
+pub fn batch_conflicts(sources: &[VfsPath], dest: &VfsPath) -> bool {
+    let mut names = std::collections::HashSet::new();
+    sources.iter().any(|s| {
+        !names.insert(s.file_name().to_lowercase()) || path_exists(&dest.join(s.file_name()))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1519,12 +1527,4 @@ mod tests {
         );
         Ok(())
     }
-}
-
-/// Run in a blocking worker, before acquiring the journal reservation.
-pub fn batch_conflicts(sources: &[VfsPath], dest: &VfsPath) -> bool {
-    let mut names = std::collections::HashSet::new();
-    sources.iter().any(|s| {
-        !names.insert(s.file_name().to_lowercase()) || path_exists(&dest.join(s.file_name()))
-    })
 }
