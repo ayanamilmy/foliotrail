@@ -12,15 +12,15 @@ A dual-pane file manager with a shared Rust core, Swift/AppKit on Mac and Win32/
 
 </div>
 
-## Local source changes after alpha.2
+## What's new in alpha.3
 
 [CLI, recovery and Windows opt-in tools](benchmarks/USAGE.md) · [Measurements and limitations](benchmarks/RESULTS.md)
 
-Windows 11 testing covered the public ZIP and a separate local build. The three public executables are unsigned. Compiling this branch does not update the published binaries.
+Both platforms include the trail CLI for merge planning, verification and offline search. On macOS it lives in FolioTrail.app/Contents/Helpers. Windows binaries are unsigned. The Mac app is ad hoc signed and not notarized.
 
 ## Quick start
 
-Download a ZIP and the matching .sha256 from [Releases](https://github.com/ayanamilmy/foliotrail/releases/tag/v2.0.0-alpha.2). Compare the digest and try disposable files first. A matching checksum only verifies consistency.
+Download a ZIP and the matching .sha256 from [Releases](https://github.com/ayanamilmy/foliotrail/releases/tag/v2.0.0-alpha.3). Compare the digest and try disposable files first. A matching checksum only verifies consistency.
 
 - Windows 11 x64 — extract the whole Windows ZIP. Keep both helpers beside FolioTrail.exe and run it.
 - macOS 14+ — the prebuilt archive targets Apple Silicon. Unzip and drag FolioTrail.app into Applications. If blocked, check the provenance and signature or build from source.
@@ -28,7 +28,7 @@ Download a ZIP and the matching .sha256 from [Releases](https://github.com/ayana
 
 ## Working in two panes
 
-Keep a project open on the left and inspect another folder or a ZIP, TAR or TGZ archive on the right. Archive views are read-only and support selected text previews. Extraction stops on existing files and may leave partial results. The public alpha.2 package does not include the new system archive reader. Source builds can browse 7z and ISO via bsdtar. RAR depends on the installed reader and remains unverified.
+Keep a project open on the left and inspect another folder or a ZIP, TAR or TGZ archive on the right. Archive views are read-only and support selected text previews. Extraction stops on existing files and may leave partial results. Alpha.3 can browse 7z and ISO via bsdtar. RAR depends on the installed reader and remains unverified.
 
 | Action | Windows | macOS |
 |---|---|---|
@@ -37,7 +37,7 @@ Keep a project open on the left and inspect another folder or a ZIP, TAR or TGZ 
 | Rename | F2 for stem editing | ⌘⇧R for batch preview |
 | Undo, redo | Ctrl+Z, Ctrl+Y | ⌘Z, ⌘⇧Z |
 
-Windows offers English and Chinese, Ctrl+J for recent operations and Ctrl+Shift+V to import physical files from the system clipboard. In source builds Ctrl+C and Ctrl+X also export a copy-only file list. Cross-volume moves are refused. Use copy and verify the result. Windows can use Everything through es.exe and falls back to directory scanning. The Mac app uses local scanning and Spotlight via mdfind, with Git status and Quick Look. Features differ across platforms.
+Windows offers English and Chinese, Ctrl+J for recent operations and Ctrl+Shift+V to import physical files from the system clipboard. Ctrl+C and Ctrl+X also export a copy-only file list. Cross-volume moves are refused. Use copy and verify the result. Windows can use Everything through es.exe and falls back to directory scanning. The Mac app uses local scanning and Spotlight via mdfind, with Git status and Quick Look. Features differ across platforms.
 
 ## Recovery limits
 

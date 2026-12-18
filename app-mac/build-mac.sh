@@ -7,7 +7,7 @@ APP_BUNDLE="$ROOT_DIR/target/FolioTrail.app"
 
 echo "==> [1/3] Building Rust core + C-ABI static library (ffi-mac)..."
 cd "$ROOT_DIR"
-cargo build --release -p ffi-mac
+cargo build --locked --release -p ffi-mac -p core-ops
 
 echo "==> [2/3] Building native Swift + AppKit shell (FolioTrailMac)..."
 cd "$MAC_DIR"
@@ -68,7 +68,9 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<'PLIST'
   <key>CFBundleShortVersionString</key>
   <string>2.0.0</string>
   <key>CFBundleVersion</key>
-  <string>1</string>
+  <string>3</string>
+  <key>FolioTrailVersion</key>
+  <string>2.0.0-alpha.3</string>
   <key>LSMinimumSystemVersion</key>
   <string>14.0</string>
   <key>NSHighResolutionCapable</key>
@@ -79,6 +81,11 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
+mkdir -p "$APP_BUNDLE/Contents/Helpers"
+cp "$ROOT_DIR/target/release/trail" "$APP_BUNDLE/Contents/Helpers/trail"
+cp "$ROOT_DIR/benchmarks/USAGE.md" "$APP_BUNDLE/Contents/Resources/USAGE.md"
+codesign --force --sign - "$APP_BUNDLE/Contents/Helpers/trail"
 codesign --force --deep --sign - "$APP_BUNDLE"
+codesign --verify --deep --strict "$APP_BUNDLE"
 
 echo "Done! Launch with: open \"$APP_BUNDLE\""

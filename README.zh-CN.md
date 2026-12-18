@@ -12,15 +12,15 @@
 
 </div>
 
-## alpha.2 后的本地源码改动
+## alpha.3 更新
 
 [合并、恢复和可选 Windows 工具](benchmarks/USAGE.md) · [实测与限制](benchmarks/RESULTS.md)
 
-Windows 11 已分别测试 GitHub 公开压缩包和本地构建。公开包的三个 EXE 都未签名。本地改动未发布。
+两端均附带 trail 命令行工具，支持合并预览、校验和离线搜索。Mac 版位于 FolioTrail.app/Contents/Helpers。Windows 程序未签名，Mac 应用采用临时签名，未经 Apple 公证。
 
 ## 快速开始
 
-在 [Releases](https://github.com/ayanamilmy/foliotrail/releases/tag/v2.0.0-alpha.2) 下载对应 ZIP 和同名 .sha256。先比对摘要，再用临时文件试用。摘要只能验证文件一致性。
+在 [Releases](https://github.com/ayanamilmy/foliotrail/releases/tag/v2.0.0-alpha.3) 下载对应 ZIP 和同名 .sha256。先比对摘要，再用临时文件试用。摘要只能验证文件一致性。
 
 - Windows 11 x64 解压整个 Windows 包，保留两个助手程序，运行 FolioTrail.exe。
 - macOS 14+ 的预编译包面向 Apple Silicon。解压后将 FolioTrail.app 拖到“应用程序”。如系统阻止打开，请核对来源与签名或自行构建。
@@ -28,7 +28,7 @@ Windows 11 已分别测试 GitHub 公开压缩包和本地构建。公开包的�
 
 ## 双栏工作流
 
-左栏保留项目，右栏查看另一个文件夹或 ZIP、TAR、TGZ 里的内容。支持部分文本预览。归档视图只读，解压遇到已有文件会中止，可能留下部分结果。公开版 alpha.2 不包含新的系统归档接口。源码版通过 bsdtar 浏览 7z、ISO，RAR 由系统解码器决定，尚未验证。
+左栏保留项目，右栏查看另一个文件夹或 ZIP、TAR、TGZ 里的内容。支持部分文本预览。归档视图只读，解压遇到已有文件会中止，可能留下部分结果。alpha.3 通过 bsdtar 浏览 7z、ISO，RAR 由系统解码器决定，尚未验证。
 
 | 操作 | Windows | macOS |
 |---|---|---|
@@ -37,7 +37,7 @@ Windows 11 已分别测试 GitHub 公开压缩包和本地构建。公开包的�
 | 重命名 | F2 编辑主文件名 | ⌘⇧R 批量预览 |
 | 撤销、重做 | Ctrl+Z、Ctrl+Y | ⌘Z、⌘⇧Z |
 
-Windows 支持中英切换、Ctrl+J 查看近期操作、Ctrl+Shift+V 导入系统剪贴板的实体文件。源码版 Ctrl+C 和 Ctrl+X 也会向外部提供仅复制的文件列表。跨盘移动会被拒绝，请改用复制并核验。Windows 搜索可调用 Everything 的 es.exe，缺少工具时回退到目录扫描。macOS 使用本地扫描和 Spotlight 的 mdfind，提供 Git 状态和 Quick Look。两端功能有差异。
+Windows 支持中英切换、Ctrl+J 查看近期操作、Ctrl+Shift+V 导入系统剪贴板的实体文件。Ctrl+C 和 Ctrl+X 也会向外部提供仅复制的文件列表。跨盘移动会被拒绝，请改用复制并核验。Windows 搜索可调用 Everything 的 es.exe，缺少工具时回退到目录扫描。macOS 使用本地扫描和 Spotlight 的 mdfind，提供 Git 状态和 Quick Look。两端功能有差异。
 
 ## 文件安全
 

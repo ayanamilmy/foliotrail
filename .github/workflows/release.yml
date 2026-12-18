@@ -32,7 +32,7 @@ jobs:
         run: |
           mkdir -p dist
           ditto -c -k --sequesterRsrc --keepParent target/FolioTrail.app dist/FolioTrail-macOS-arm64.zip
-          shasum -a 256 dist/FolioTrail-macOS-arm64.zip > dist/FolioTrail-macOS-arm64.zip.sha256
+          (cd dist && shasum -a 256 FolioTrail-macOS-arm64.zip > FolioTrail-macOS-arm64.zip.sha256)
       - uses: actions/upload-artifact@v4
         with:
           name: dist-macos
@@ -79,11 +79,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG_NAME: ${{ inputs.tag || github.ref_name }}
         run: |
+          (cd release-assets && sha256sum -c *.sha256)
           if gh release view "$TAG_NAME" >/dev/null 2>&1; then
             gh release upload "$TAG_NAME" release-assets/* --clobber
           else
+            notes=(--generate-notes)
+            if [[ -f "docs/releases/$TAG_NAME.md" ]]; then
+              notes=(--notes-file "docs/releases/$TAG_NAME.md")
+            fi
             gh release create "$TAG_NAME" release-assets/* \
               --title "FolioTrail $TAG_NAME" \
-              --generate-notes \
+              "${notes[@]}" \
               --prerelease
           fi
