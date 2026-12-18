@@ -1,0 +1,6 @@
+{"exe": "FolioTrail.exe", "process": "FolioTrail.exe", "visible_ms": 638.47, "rss": 141225984, "idle_cpu_one_core": 0.0}
+{"exe": "arke-0.13.2.exe", "error": "TimeoutError"}
+{"exe": "rustyfiles.exe", "process": "rustyfiles.exe", "visible_ms": 2219.02, "rss": 131248128, "idle_cpu_one_core": 0.0}
+{"exe": "arke-0.13.2.exe", "process": "arke-0.13.2.exe", "visible_ms": 644.58, "rss": 129175552, "idle_cpu_one_core": 0.0}
+{"exe": "FolioTrail.exe", "process": "FolioTrail.exe", "visible_ms": 641.34, "rss": 138653696, "idle_cpu_one_core": 0.0}
+{"exe": "rustyfiles.exe", "timeout": true, "exitcode": 0}
