@@ -8,7 +8,7 @@
 
 [English](README.md) · [下载测试版](https://github.com/ayanamilmy/foliotrail/releases) · [Acceptance](ACCEPTANCE.md)
 
-<img src="docs/assets/hero-macos-zh-dark.png" alt="FolioTrail 2.0 macOS 简体中文深色双栏界面：实时 Git 分支胶囊、文件脏状态徽章与代码语法高亮预览" width="100%" />
+<img src="docs/assets/FolioTrail-zh.gif" alt="FolioTrail Windows 实录，展示即时筛选、图片预览和右栏 ZIP 浏览" width="100%" />
 
 </div>
 
@@ -24,11 +24,13 @@
 
 - Windows 11 x64 解压整个 Windows 包，保留两个助手程序，运行 FolioTrail.exe。
 - macOS 14+ 的预编译包面向 Apple Silicon。解压后将 FolioTrail.app 拖到“应用程序”。如系统阻止打开，请核对来源与签名或自行构建。
-- 截图来自 macOS。Windows 11 曾完成本地源码构建和真实窗口重命名测试。未在本机验证 AppKit。Linux 仅检查过部分共享模块，没有桌面发行包。
+- 动图为 Windows 实录，下方截图来自 macOS。Windows 11 曾完成本地源码构建和真实窗口重命名测试。未在本机验证 AppKit。Linux 仅检查过部分共享模块，没有桌面发行包。
 
 ## 双栏工作流
 
 左栏保留项目，右栏查看另一个文件夹或 ZIP、TAR、TGZ 里的内容。支持部分文本预览。归档视图只读，解压遇到已有文件会中止，可能留下部分结果。alpha.3 通过 bsdtar 浏览 7z、ISO，RAR 由系统解码器决定，尚未验证。
+
+<img src="docs/assets/hero-macos-zh-dark.png" alt="FolioTrail 2.0 macOS 简体中文深色双栏界面：实时 Git 分支胶囊、文件脏状态徽章与代码语法高亮预览" width="100%" />
 
 | 操作 | Windows | macOS |
 |---|---|---|
