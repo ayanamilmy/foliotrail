@@ -93,3 +93,6 @@ pub fn archive_reader() -> std::process::Command {
     cmd.creation_flags(0x08000000);
     cmd
 }
+
+#[cfg(windows)]
+pub use ops::conflict_choice;

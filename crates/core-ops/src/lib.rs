@@ -1520,3 +1520,11 @@ mod tests {
         Ok(())
     }
 }
+
+/// Run in a blocking worker, before acquiring the journal reservation.
+pub fn batch_conflicts(sources: &[VfsPath], dest: &VfsPath) -> bool {
+    let mut names = std::collections::HashSet::new();
+    sources.iter().any(|s| {
+        !names.insert(s.file_name().to_lowercase()) || path_exists(&dest.join(s.file_name()))
+    })
+}

@@ -780,6 +780,25 @@ mod win_main {
                                 return;
                             };
                             let last = Mutex::new(None::<std::time::Instant>);
+                            let checks = sources.clone();
+                            let folder = dest_dir.clone();
+                            let decision = tokio::task::spawn_blocking(move || {
+                                if core_ops::batch_conflicts(&checks, &folder) {
+                                    os_win::conflict_choice(&folder)
+                                } else {
+                                    Some(true)
+                                }
+                            })
+                            .await;
+                            let policy = match decision {
+                                Ok(Some(true)) => ConflictPolicy::KeepBoth,
+                                Ok(Some(false)) => ConflictPolicy::Skip,
+                                _ => {
+                                    let _ = tx.send(Action::RemoveTransferJob(job_id));
+                                    wake_ui(hwnd_raw);
+                                    return;
+                                }
+                            };
                             let journal = wal
                                 .lock()
                                 .map(|g| g.clone())
@@ -791,7 +810,7 @@ mod win_main {
                                         job_id,
                                         sources,
                                         dest_dir,
-                                        core_ops::TransferMode::Copy(ConflictPolicy::KeepBoth),
+                                        core_ops::TransferMode::Copy(policy),
                                         ctl.token(),
                                         move |prog| {
                                             ctl.checkpoint();
@@ -869,6 +888,25 @@ mod win_main {
                                 return;
                             };
                             let last = Mutex::new(None::<std::time::Instant>);
+                            let checks = sources.clone();
+                            let folder = dest_dir.clone();
+                            let decision = tokio::task::spawn_blocking(move || {
+                                if core_ops::batch_conflicts(&checks, &folder) {
+                                    os_win::conflict_choice(&folder)
+                                } else {
+                                    Some(true)
+                                }
+                            })
+                            .await;
+                            let policy = match decision {
+                                Ok(Some(true)) => ConflictPolicy::KeepBoth,
+                                Ok(Some(false)) => ConflictPolicy::Skip,
+                                _ => {
+                                    let _ = tx.send(Action::RemoveTransferJob(job_id));
+                                    wake_ui(hwnd_raw);
+                                    return;
+                                }
+                            };
                             let journal = wal
                                 .lock()
                                 .map(|g| g.clone())
@@ -880,7 +918,7 @@ mod win_main {
                                         job_id,
                                         sources,
                                         dest_dir,
-                                        core_ops::TransferMode::Move(ConflictPolicy::KeepBoth),
+                                        core_ops::TransferMode::Move(policy),
                                         ctl.token(),
                                         move |prog| {
                                             ctl.checkpoint();

@@ -18,7 +18,7 @@ use windows::Win32::Storage::FileSystem::{
     ReadFile, RemoveDirectoryW, SetFileAttributesW, SetFileTime, WriteFile, CREATE_NEW,
     FILE_ATTRIBUTE_DIRECTORY, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_SEQUENTIAL_SCAN,
     FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, INVALID_FILE_ATTRIBUTES,
-    MOVEFILE_COPY_ALLOWED, MOVEFILE_WRITE_THROUGH, OPEN_EXISTING,
+    MOVEFILE_WRITE_THROUGH, OPEN_EXISTING,
 };
 use windows::Win32::UI::Shell::{
     SHFileOperationW, ShellExecuteExW, FOF_ALLOWUNDO, FOF_NOERRORUI, FOF_SILENT,
@@ -89,7 +89,7 @@ pub fn create_dir_sync(path: &VfsPath) -> Result<(), WinOsError> {
     })
 }
 
-/// Moves a file or directory across same or different volumes (`MOVEFILE_COPY_ALLOWED`),
+/// Moves a file or directory on the same volume without implicit copy/delete,
 /// automatically invoking Restart Manager on sharing violations.
 pub fn move_path_sync(from: &VfsPath, to: &VfsPath) -> Result<(), WinOsError> {
     let from_ext = to_extended_win32_path(from)
@@ -104,7 +104,7 @@ pub fn move_path_sync(from: &VfsPath, to: &VfsPath) -> Result<(), WinOsError> {
         MoveFileExW(
             PCWSTR(from_wide.as_ptr()),
             PCWSTR(to_wide.as_ptr()),
-            MOVEFILE_COPY_ALLOWED | MOVEFILE_WRITE_THROUGH,
+            move_flags(),
         )
     };
     if let Err(err) = res {
@@ -434,5 +434,38 @@ pub fn show_history(rows: &[String]) {
         if !more || answer != IDOK {
             break;
         }
+    }
+}
+
+fn move_flags() -> windows::Win32::Storage::FileSystem::MOVE_FILE_FLAGS {
+    MOVEFILE_WRITE_THROUGH
+}
+#[test]
+fn no_implicit_copy_delete_on_cross_volume_move() {
+    assert_eq!(
+        move_flags().0 & windows::Win32::Storage::FileSystem::MOVEFILE_COPY_ALLOWED.0,
+        0
+    );
+}
+
+/// Worker-thread prompt. No parent HWND means the other pane can keep working.
+pub fn conflict_choice(dest: &VfsPath) -> Option<bool> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        MessageBoxW, IDNO, IDYES, MB_ICONQUESTION, MB_YESNOCANCEL,
+    };
+    let text=to_wide_null(&format!("Name conflicts in {}\n\nYes: keep both versions\nNo: skip existing names\nCancel: stop before writing\n\nApplies to this batch. No overwrites.",dest));
+    // SAFETY: null owner, both NUL-terminated inputs outlive the modal call.
+    let answer = unsafe {
+        MessageBoxW(
+            None,
+            PCWSTR(text.as_ptr()),
+            windows::core::w!("FolioTrail"),
+            MB_YESNOCANCEL | MB_ICONQUESTION,
+        )
+    };
+    match answer {
+        IDYES => Some(true),
+        IDNO => Some(false),
+        _ => None,
     }
 }
