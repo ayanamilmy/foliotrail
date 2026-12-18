@@ -780,50 +780,50 @@ mod win_main {
                                 return;
                             };
                             let last = Mutex::new(None::<std::time::Instant>);
-                            let res = core_ops::copy_items(
-                                job_id,
-                                sources,
-                                dest_dir,
-                                ConflictPolicy::KeepBoth,
-                                ctl.token(),
-                                move |prog| {
-                                    ctl.checkpoint();
-                                    if let Ok(mut sent) = last.lock() {
-                                        if !prog.finished
-                                            && sent.is_some_and(|s| s.elapsed().as_millis() < 50)
-                                        {
-                                            return;
-                                        }
-                                        *sent = Some(std::time::Instant::now());
-                                    }
-                                    let _ = tx_prog.send(Action::UpsertTransferJob(
-                                        TransferJobSummary {
-                                            id: prog.job_id,
-                                            title: prog.title,
-                                            subtitle: prog.subtitle,
-                                            progress: prog.progress,
-                                            bytes_per_sec: prog.bytes_per_sec,
-                                            paused: false,
+                            let journal = wal
+                                .lock()
+                                .map(|g| g.clone())
+                                .map_err(|_| core_ops::OpsError::Unsafe("journal locked".into()));
+                            let res = match journal {
+                                Err(e) => Err(e),
+                                Ok(j) => {
+                                    j.transfer(
+                                        job_id,
+                                        sources,
+                                        dest_dir,
+                                        core_ops::TransferMode::Copy(ConflictPolicy::KeepBoth),
+                                        ctl.token(),
+                                        move |prog| {
+                                            ctl.checkpoint();
+                                            if let Ok(mut sent) = last.lock() {
+                                                if !prog.finished
+                                                    && sent.is_some_and(|s| {
+                                                        s.elapsed().as_millis() < 50
+                                                    })
+                                                {
+                                                    return;
+                                                }
+                                                *sent = Some(std::time::Instant::now());
+                                            }
+                                            let _ = tx_prog.send(Action::UpsertTransferJob(
+                                                TransferJobSummary {
+                                                    id: prog.job_id,
+                                                    title: prog.title,
+                                                    subtitle: prog.subtitle,
+                                                    progress: prog.progress,
+                                                    bytes_per_sec: prog.bytes_per_sec,
+                                                    paused: false,
+                                                },
+                                            ));
+                                            wake_ui(hwnd_raw);
                                         },
-                                    ));
-                                    wake_ui(hwnd_raw);
-                                },
-                            )
-                            .await;
+                                    )
+                                    .await
+                                }
+                            };
                             let _ = tx.send(Action::RemoveTransferJob(job_id));
                             match res {
-                                Ok(created) => {
-                                    let n = created.len();
-                                    if !created.is_empty()
-                                        && !record_operation(
-                                            &wal,
-                                            WalEntry::Copy { created },
-                                            &tx,
-                                            hwnd_raw,
-                                        )
-                                    {
-                                        return;
-                                    }
+                                Ok(n) => {
                                     let _ = tx.send(Action::Refresh(PaneId::Left));
                                     let _ = tx.send(Action::Refresh(PaneId::Right));
                                     let _ = tx.send(Action::ShowToast {
@@ -869,50 +869,50 @@ mod win_main {
                                 return;
                             };
                             let last = Mutex::new(None::<std::time::Instant>);
-                            let res = core_ops::move_items(
-                                job_id,
-                                sources,
-                                dest_dir,
-                                ConflictPolicy::KeepBoth,
-                                ctl.token(),
-                                move |prog| {
-                                    ctl.checkpoint();
-                                    if let Ok(mut sent) = last.lock() {
-                                        if !prog.finished
-                                            && sent.is_some_and(|s| s.elapsed().as_millis() < 50)
-                                        {
-                                            return;
-                                        }
-                                        *sent = Some(std::time::Instant::now());
-                                    }
-                                    let _ = tx_prog.send(Action::UpsertTransferJob(
-                                        TransferJobSummary {
-                                            id: prog.job_id,
-                                            title: prog.title,
-                                            subtitle: prog.subtitle,
-                                            progress: prog.progress,
-                                            bytes_per_sec: prog.bytes_per_sec,
-                                            paused: false,
+                            let journal = wal
+                                .lock()
+                                .map(|g| g.clone())
+                                .map_err(|_| core_ops::OpsError::Unsafe("journal locked".into()));
+                            let res = match journal {
+                                Err(e) => Err(e),
+                                Ok(j) => {
+                                    j.transfer(
+                                        job_id,
+                                        sources,
+                                        dest_dir,
+                                        core_ops::TransferMode::Move(ConflictPolicy::KeepBoth),
+                                        ctl.token(),
+                                        move |prog| {
+                                            ctl.checkpoint();
+                                            if let Ok(mut sent) = last.lock() {
+                                                if !prog.finished
+                                                    && sent.is_some_and(|s| {
+                                                        s.elapsed().as_millis() < 50
+                                                    })
+                                                {
+                                                    return;
+                                                }
+                                                *sent = Some(std::time::Instant::now());
+                                            }
+                                            let _ = tx_prog.send(Action::UpsertTransferJob(
+                                                TransferJobSummary {
+                                                    id: prog.job_id,
+                                                    title: prog.title,
+                                                    subtitle: prog.subtitle,
+                                                    progress: prog.progress,
+                                                    bytes_per_sec: prog.bytes_per_sec,
+                                                    paused: false,
+                                                },
+                                            ));
+                                            wake_ui(hwnd_raw);
                                         },
-                                    ));
-                                    wake_ui(hwnd_raw);
-                                },
-                            )
-                            .await;
+                                    )
+                                    .await
+                                }
+                            };
                             let _ = tx.send(Action::RemoveTransferJob(job_id));
                             match res {
-                                Ok(pairs) => {
-                                    let n = pairs.len();
-                                    if !pairs.is_empty()
-                                        && !record_operation(
-                                            &wal,
-                                            WalEntry::Move { pairs },
-                                            &tx,
-                                            hwnd_raw,
-                                        )
-                                    {
-                                        return;
-                                    }
+                                Ok(n) => {
                                     let _ = tx.send(Action::Refresh(PaneId::Left));
                                     let _ = tx.send(Action::Refresh(PaneId::Right));
                                     let _ = tx.send(Action::ShowToast {

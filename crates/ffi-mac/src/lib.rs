@@ -776,37 +776,43 @@ impl FtEngineCore {
         let core = Arc::clone(self);
         let core_prog = Arc::clone(self);
         self.handle.spawn(async move {
-            let res = core_ops::copy_items(
-                job_id,
-                sources,
-                dest_dir,
-                ConflictPolicy::KeepBoth,
-                CancellationToken::new(),
-                move |prog| {
-                    if let Ok(mut g) = core_prog.inner.lock() {
-                        let _ = g
-                            .state
-                            .dispatch(Action::UpsertTransferJob(TransferJobSummary {
-                                id: prog.job_id,
-                                title: prog.title,
-                                subtitle: prog.subtitle,
-                                progress: prog.progress,
-                                bytes_per_sec: prog.bytes_per_sec,
-                                paused: false,
-                            }));
-                    }
-                    core_prog.callback.notify();
-                },
-            )
-            .await;
+            let journal = core
+                .inner
+                .lock()
+                .map(|g| g.wal.clone())
+                .map_err(|_| core_ops::OpsError::Unsafe("journal locked".into()));
+            let res = match journal {
+                Err(e) => Err(e),
+                Ok(j) => {
+                    j.transfer(
+                        job_id,
+                        sources,
+                        dest_dir,
+                        core_ops::TransferMode::Copy(ConflictPolicy::KeepBoth),
+                        CancellationToken::new(),
+                        move |prog| {
+                            if let Ok(mut g) = core_prog.inner.lock() {
+                                let _ = g.state.dispatch(Action::UpsertTransferJob(
+                                    TransferJobSummary {
+                                        id: prog.job_id,
+                                        title: prog.title,
+                                        subtitle: prog.subtitle,
+                                        progress: prog.progress,
+                                        bytes_per_sec: prog.bytes_per_sec,
+                                        paused: false,
+                                    },
+                                ));
+                            }
+                            core_prog.callback.notify();
+                        },
+                    )
+                    .await
+                }
+            };
             if let Ok(mut g) = core.inner.lock() {
                 let _ = g.state.dispatch(Action::RemoveTransferJob(job_id));
                 match res {
-                    Ok(created) => {
-                        let n = created.len();
-                        if !created.is_empty() {
-                            g.wal.record(WalEntry::Copy { created });
-                        }
+                    Ok(n) => {
                         let _ = g.state.dispatch(Action::ShowToast {
                             level: ToastLevel::Success,
                             text: format!("Copied {n} item(s) — ⌘Z to undo"),
@@ -832,37 +838,43 @@ impl FtEngineCore {
         let core = Arc::clone(self);
         let core_prog = Arc::clone(self);
         self.handle.spawn(async move {
-            let res = core_ops::move_items(
-                job_id,
-                sources,
-                dest_dir,
-                ConflictPolicy::KeepBoth,
-                CancellationToken::new(),
-                move |prog| {
-                    if let Ok(mut g) = core_prog.inner.lock() {
-                        let _ = g
-                            .state
-                            .dispatch(Action::UpsertTransferJob(TransferJobSummary {
-                                id: prog.job_id,
-                                title: prog.title,
-                                subtitle: prog.subtitle,
-                                progress: prog.progress,
-                                bytes_per_sec: prog.bytes_per_sec,
-                                paused: false,
-                            }));
-                    }
-                    core_prog.callback.notify();
-                },
-            )
-            .await;
+            let journal = core
+                .inner
+                .lock()
+                .map(|g| g.wal.clone())
+                .map_err(|_| core_ops::OpsError::Unsafe("journal locked".into()));
+            let res = match journal {
+                Err(e) => Err(e),
+                Ok(j) => {
+                    j.transfer(
+                        job_id,
+                        sources,
+                        dest_dir,
+                        core_ops::TransferMode::Move(ConflictPolicy::KeepBoth),
+                        CancellationToken::new(),
+                        move |prog| {
+                            if let Ok(mut g) = core_prog.inner.lock() {
+                                let _ = g.state.dispatch(Action::UpsertTransferJob(
+                                    TransferJobSummary {
+                                        id: prog.job_id,
+                                        title: prog.title,
+                                        subtitle: prog.subtitle,
+                                        progress: prog.progress,
+                                        bytes_per_sec: prog.bytes_per_sec,
+                                        paused: false,
+                                    },
+                                ));
+                            }
+                            core_prog.callback.notify();
+                        },
+                    )
+                    .await
+                }
+            };
             if let Ok(mut g) = core.inner.lock() {
                 let _ = g.state.dispatch(Action::RemoveTransferJob(job_id));
                 match res {
-                    Ok(pairs) => {
-                        let n = pairs.len();
-                        if !pairs.is_empty() {
-                            g.wal.record(WalEntry::Move { pairs });
-                        }
+                    Ok(n) => {
                         let _ = g.state.dispatch(Action::ShowToast {
                             level: ToastLevel::Success,
                             text: format!("Moved {n} item(s) — ⌘Z to undo"),

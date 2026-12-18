@@ -39,6 +39,10 @@ impl Record {
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct History {
+    #[serde(default)]
+    transfers: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    interrupted: Vec<String>,
     entries: Vec<Record>,
     cursor: usize,
     pending: Option<bool>,
@@ -81,6 +85,12 @@ impl History {
         };
         if let Some(bytes) = prior {
             let mut restored: History = serde_json::from_slice(&bytes).map_err(failure)?;
+            if !restored.transfers.is_empty() {
+                restored
+                    .interrupted
+                    .extend(std::mem::take(&mut restored.transfers).into_values());
+                restored.gap = true;
+            }
             if restored.cursor > restored.entries.len() {
                 return Err(failure("corrupt cursor"));
             }
@@ -131,7 +141,11 @@ impl History {
         self.cursor = self.entries.len();
     }
     fn next(&self, redo: bool) -> Option<&Record> {
-        if self.gap || self.pending.is_some() || self.blocked.is_some() {
+        if !self.transfers.is_empty()
+            || self.gap
+            || self.pending.is_some()
+            || self.blocked.is_some()
+        {
             return None;
         }
         let i = if redo {
@@ -283,6 +297,12 @@ impl UndoJournal {
         let mut history = self.0.lock().map_err(failure)?;
         history.load()?;
         let mut rows = Vec::new();
+        for value in history.transfers.values() {
+            rows.push(format!("In progress: {value}"));
+        }
+        for value in history.interrupted.iter().rev().take(20) {
+            rows.push(format!("Inspect before retry: {value}"));
+        }
         if history.gap {
             rows.push("Undo disabled after a missing record".to_owned())
         }
@@ -377,4 +397,142 @@ impl UndoJournal {
     pub fn pop_redo(&mut self) -> Result<Ticket, OpsError> {
         self.reserve(true)
     }
+}
+
+impl UndoJournal {
+    fn begin_transfer(&self, description: String) -> Result<String, OpsError> {
+        let id = uuid::Uuid::new_v4().to_string();
+        let mut h = self.0.lock().map_err(failure)?;
+        h.load()?;
+        if h.pending.is_some() {
+            return Err(failure("undo or redo in progress"));
+        }
+        h.transfers.insert(id.clone(), description);
+        if let Err(e) = h.save() {
+            h.transfers.remove(&id);
+            return Err(e);
+        }
+        Ok(id)
+    }
+    fn finish_transfer(
+        &self,
+        id: &str,
+        entry: Result<WalEntry, OpsError>,
+    ) -> Result<usize, OpsError> {
+        let record = entry.and_then(Record::capture);
+        let mut h = self.0.lock().map_err(failure)?;
+        h.load()?;
+        let description = h
+            .transfers
+            .remove(id)
+            .ok_or_else(|| failure("missing transfer reservation"))?;
+        let result = match record {
+            Ok(r) => {
+                let n = match &r.entry {
+                    WalEntry::Copy { created } => created.len(),
+                    WalEntry::Move { pairs } => pairs.len(),
+                    _ => 0,
+                };
+                if n > 0 {
+                    h.record(r)
+                }
+                Ok(n)
+            }
+            Err(err) => {
+                h.interrupted.push(format!("{description} ({err})"));
+                h.gap = true;
+                Err(err)
+            }
+        };
+        if let Err(e) = h.save() {
+            h.blocked = Some(e.to_string());
+            return Err(e);
+        }
+        result
+    }
+    /// Reserve the whole job before the first write. A partial batch is never
+    /// replayed automatically; its paths remain in the inspection timeline.
+    pub async fn transfer<F>(
+        &self,
+        job_id: u64,
+        sources: Vec<super::VfsPath>,
+        dest: super::VfsPath,
+        mode: TransferMode,
+        cancel: tokio_util::sync::CancellationToken,
+        on_progress: F,
+    ) -> Result<usize, OpsError>
+    where
+        F: Fn(super::TransferProgress) + Send + Sync + 'static,
+    {
+        let j = self.clone();
+        let description = format!(
+            "{mode:?} {} -> {dest}",
+            sources
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        let id = tokio::task::spawn_blocking(move || j.begin_transfer(description))
+            .await
+            .map_err(failure)??;
+        let result = match mode {
+            TransferMode::Copy(policy) => {
+                super::copy_items(job_id, sources, dest, policy, cancel, on_progress)
+                    .await
+                    .map(|created| WalEntry::Copy { created })
+            }
+            TransferMode::Move(policy) => {
+                super::move_items(job_id, sources, dest, policy, cancel, on_progress)
+                    .await
+                    .map(|pairs| WalEntry::Move { pairs })
+            }
+        };
+        let j = self.clone();
+        tokio::task::spawn_blocking(move || j.finish_transfer(&id, result))
+            .await
+            .map_err(failure)?
+    }
+}
+#[derive(Clone, Copy, Debug)]
+pub enum TransferMode {
+    Copy(super::ConflictPolicy),
+    Move(super::ConflictPolicy),
+}
+#[tokio::test]
+async fn forward_reservation_survives_reopen() -> Result<(), OpsError> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("wal");
+    {
+        let j = UndoJournal::open(&path)?;
+        j.begin_transfer("copy test -> isolated".into())?;
+    }
+    let mut j = UndoJournal::open(&path)?;
+    assert!(j
+        .recent()?
+        .iter()
+        .any(|r| r.contains("Inspect before retry: copy test")));
+    assert!(!j.can_undo());
+    let src = tmp.path().join("file");
+    let dst = tmp.path().join("dst");
+    std::fs::write(&src, b"durable")?;
+    std::fs::create_dir(&dst)?;
+    let v = |p: &Path| super::VfsPath::from_raw(&p.to_string_lossy());
+    assert_eq!(
+        j.transfer(
+            1,
+            vec![v(&src)],
+            v(&dst),
+            TransferMode::Copy(super::ConflictPolicy::KeepBoth),
+            Default::default(),
+            |_| {}
+        )
+        .await?,
+        1
+    );
+    super::execute_wal_undo(j.pop_undo()?).await?;
+    assert!(!dst.join("file").exists());
+    super::execute_wal_redo(j.pop_redo()?).await?;
+    assert_eq!(std::fs::read(dst.join("file"))?, b"durable");
+    Ok(())
 }

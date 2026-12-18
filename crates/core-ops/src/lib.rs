@@ -20,7 +20,7 @@ pub mod queue;
 mod receipt;
 pub use receipt::Created;
 mod history;
-pub use history::{Ticket, UndoJournal};
+pub use history::{Ticket, TransferMode, UndoJournal};
 
 /// Errors emitted by transactional file operations.
 #[derive(Debug, Error)]
