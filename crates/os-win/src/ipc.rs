@@ -13,6 +13,7 @@ const LIMIT: usize = 4 * 1024 * 1024;
 #[derive(Serialize, Deserialize, Debug)]
 pub enum Request {
     Menu(PathBuf),
+    DragCopy(Vec<PathBuf>),
     Invoke {
         path: PathBuf,
         verb: String,

@@ -155,6 +155,7 @@ mod win_main {
 
     struct AppController {
         hwnd: HWND,
+        external_drag: Vec<VfsPath>,
         clipboard_seq: Option<u32>,
         state: AppState,
         renderer: Option<D2DRenderer>,
@@ -225,6 +226,7 @@ mod win_main {
             Ok((
                 Self {
                     hwnd: HWND::default(),
+                    external_drag: Vec::new(),
                     clipboard_seq: None,
                     state,
                     renderer: None,
@@ -1215,12 +1217,8 @@ mod win_main {
                         self.schedule_toast_timer();
                         needs_paint = true;
                     }
-                    Effect::StartOleDrag { source_pane, paths } => {
-                        info!(
-                            ?source_pane,
-                            count = paths.len(),
-                            "OLE drag threshold reached"
-                        );
+                    Effect::StartOleDrag { paths, .. } => {
+                        self.external_drag = paths;
                     }
                     Effect::SyncNativeTheme(mode) => {
                         if !self.hwnd.0.is_null() {
@@ -1864,6 +1862,32 @@ mod win_main {
 
             WM_MOUSELEAVE => {
                 ctrl.tracking_mouse = false;
+                let external = std::mem::take(&mut ctrl.external_drag);
+                if !external.is_empty()
+                    && matches!(ctrl.state.drag, DragState::Active { .. })
+                    && key_down(1)
+                {
+                    let tx = ctrl.action_tx.clone();
+                    let raw = hwnd.0 as isize;
+                    ctrl.runtime.spawn(async move {
+                        use os_win::ipc::{Reply, Request};
+                        let files = external
+                            .iter()
+                            .map(|p| p.to_platform_display(true).into())
+                            .collect();
+                        if !matches!(
+                            os_win::ipc::shell(Request::DragCopy(files), CancellationToken::new())
+                                .await,
+                            Ok(Reply::Ok)
+                        ) {
+                            let _ = tx.send(Action::ShowToast {
+                                level: ToastLevel::Warning,
+                                text: "External drag unavailable or timed out. Try Ctrl+C.".into(),
+                            });
+                            wake_ui(raw);
+                        }
+                    });
+                }
                 ctrl.dispatch_action(Action::PointerUp);
                 if ctrl.hover.take().is_some() {
                     let _ = InvalidateRect(hwnd, None, false);
@@ -2108,6 +2132,7 @@ mod win_main {
                 LRESULT(0)
             }
             WM_LBUTTONUP => {
+                ctrl.external_drag.clear();
                 let (x, y) = mouse_coords(lparam);
                 let (x, y) = ctrl.dip_from_px(x, y);
                 if let Some(pane) = ctrl.target_pane(x, y) {

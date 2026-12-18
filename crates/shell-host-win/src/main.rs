@@ -4,6 +4,8 @@ use std::{io, path::PathBuf};
 
 #[cfg(windows)]
 mod context;
+#[cfg(windows)]
+mod drag;
 
 fn handle(request: Request) -> Result<Reply, Box<dyn std::error::Error>> {
     match request {
@@ -55,6 +57,11 @@ fn handle(request: Request) -> Result<Reply, Box<dyn std::error::Error>> {
                 size,
                 &[ReadMetadata, PreviewRenderer],
             )?))
+        }
+        #[cfg(windows)]
+        Request::DragCopy(paths) => {
+            drag::start(&paths)?;
+            Ok(Reply::Ok)
         }
         #[cfg(windows)]
         Request::Menu(path) => context::query(&path, None),
