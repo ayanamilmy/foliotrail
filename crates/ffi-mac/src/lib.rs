@@ -760,6 +760,28 @@ impl FtEngineCore {
                 | Effect::InvalidateUi => {
                     should_notify = true;
                 }
+                // File History currently renders in the native Windows shell. The macOS bridge
+                // shares the reducer but has no history sheet controls yet, so these effects
+                // have no host target here; keep them inert rather than blocking the shared API.
+                Effect::HistoryLoadOverview
+                | Effect::HistoryGitProbe
+                | Effect::HistoryGitStageAll
+                | Effect::HistoryGitUnstageAll
+                | Effect::HistoryLoadPreview { .. }
+                | Effect::HistoryLoadCompare { .. }
+                | Effect::HistoryPlanRestore { .. }
+                | Effect::HistoryPlanRestorePath { .. }
+                | Effect::HistoryRestore { .. }
+                | Effect::HistorySaveAs { .. }
+                | Effect::HistoryTogglePin { .. }
+                | Effect::HistoryCreateRestorePoint
+                | Effect::HistoryPlanMerge { .. }
+                | Effect::HistoryMerge { .. }
+                | Effect::HistoryPlanGc { .. }
+                | Effect::HistoryGc { .. }
+                | Effect::HistoryRetryRecovery
+                | Effect::HistoryAcceptRecovery
+                | Effect::HistoryExportRecovery => {}
             }
         }
 

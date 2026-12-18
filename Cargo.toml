@@ -9,6 +9,8 @@ members = [
     "crates/core-index",
     "crates/core-media",
     "crates/core-plugin",
+    "crates/core-history",
+    "crates/core-git",
     "crates/ui-tokens",
     "crates/os-win",
     "crates/shell-host-win",
@@ -20,7 +22,7 @@ members = [
 ]
 
 [workspace.package]
-version = "2.0.0-alpha.3"
+version = "2.0.0-alpha.4"
 edition = "2021"
 license = "MIT"
 rust-version = "1.80"
@@ -63,5 +65,7 @@ core-ops = { path = "crates/core-ops" }
 core-watch = { path = "crates/core-watch" }
 core-index = { path = "crates/core-index" }
 core-media = { path = "crates/core-media" }
+core-history = { path = "crates/core-history" }
+core-git = { path = "crates/core-git" }
 ui-tokens = { path = "crates/ui-tokens" }
 os-win = { path = "crates/os-win" }

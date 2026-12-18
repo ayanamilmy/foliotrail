@@ -34,22 +34,32 @@ fn main() {
 
 #[cfg(windows)]
 mod win_main {
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
+    use std::path::{Path, PathBuf};
     use std::sync::{mpsc, Arc, Mutex};
     use std::time::{Duration, Instant};
 
-    use app_win::i18n::UiLang;
+    use app_win::history_layout::history_scroll_metrics;
+    use app_win::i18n::{self, UiLang};
     use app_win::layout::{
         compute_window_layout, hit_test, pane_content_height, pane_under_point, HitTarget,
         WindowLayout,
+    };
+    use core_history::{
+        BranchKind, ChangeKind, DiffSummary, GcPreview, HistoryError, HistoryStore, MergePlan,
+        MergePolicy, RestorePlan, Snapshot, SnapshotId, SnapshotKind,
     };
     use core_index::SearchQuery;
     use core_model::{EntryKind, VfsPath};
     use core_ops::{ConflictPolicy, UndoJournal, WalEntry};
     use core_state::{
-        Action, AppState, ClipboardMode, DragState, Effect, FocusTarget, MouseSideButton,
-        PaletteHit, PaneId, PreviewSnippet, SidebarEntry, SidebarIcon, SidebarSection, TabId,
-        ToastLevel, TransferJobSummary, ViewModel,
+        Action, AppState, ClipboardMode, DragState, Effect, FocusTarget, HistoryBranchKind,
+        HistoryBranchView, HistoryBusy, HistoryChangeCounts, HistoryDiffKind, HistoryDiffRow,
+        HistoryFileRow, HistoryGcPlanView, HistoryGitCommitView, HistoryGitSummary,
+        HistoryMergeChoice, HistoryMergePlanView, HistoryNoteKind, HistoryNoteView,
+        HistoryOverview, HistoryRecoveryView, HistoryRestorePlanView, HistoryStalePreview,
+        HistoryStorageView, MouseSideButton, PaletteHit, PaneId, PreviewSnippet, SidebarEntry,
+        SidebarIcon, SidebarSection, TabId, ToastLevel, TransferJobSummary, ViewModel,
     };
     use core_vfs::{LocalVfs, VfsBackend};
     use core_watch::{ActiveDirWatch, DEFAULT_COALESCE_WINDOW};
@@ -59,7 +69,9 @@ mod win_main {
     use tracing::{error, info};
     use ui_tokens::{ChromeMetrics, ThemeMode};
     use windows::core::{w, HSTRING, PCWSTR};
-    use windows::Win32::Foundation::{BOOL, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+    use windows::Win32::Foundation::{
+        BOOL, FILETIME, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, SYSTEMTIME, WPARAM,
+    };
     use windows::Win32::Graphics::Dwm::{
         DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMSBT_TABBEDWINDOW,
         DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
@@ -74,6 +86,7 @@ mod win_main {
     };
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+    use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
     use windows::Win32::UI::Controls::{MARGINS, WM_MOUSELEAVE};
     use windows::Win32::UI::HiDpi::{
         GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -84,8 +97,8 @@ mod win_main {
     };
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         GetKeyState, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_CONTROL, VK_DELETE,
-        VK_DOWN, VK_END, VK_ESCAPE, VK_F2, VK_F5, VK_HOME, VK_LEFT, VK_MENU, VK_NEXT, VK_OEM_5,
-        VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+        VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_F2, VK_F5, VK_HOME, VK_LEFT, VK_MENU, VK_NEXT,
+        VK_OEM_5, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
@@ -153,6 +166,555 @@ mod win_main {
         }
     }
 
+    struct HistorySession {
+        origin_path: PathBuf,
+        root_label: String,
+        store: Arc<Mutex<HistoryStore>>,
+    }
+
+    enum HistoryEvent {
+        Opened {
+            generation: u64,
+            origin_path: PathBuf,
+            root_label: String,
+            store: Arc<Mutex<HistoryStore>>,
+        },
+        Action {
+            generation: u64,
+            action: Action,
+        },
+    }
+
+    struct OpenedHistory {
+        store: Arc<Mutex<HistoryStore>>,
+        overview: Option<HistoryOverview>,
+        recovery: Option<core_history::RecoveryView>,
+        root_label: String,
+        origin_path: PathBuf,
+    }
+
+    fn lock_history(
+        store: &Mutex<HistoryStore>,
+    ) -> Result<std::sync::MutexGuard<'_, HistoryStore>, HistoryError> {
+        store
+            .lock()
+            .map_err(|_| HistoryError::Invalid("history store lock was poisoned".into()))
+    }
+
+    fn display_root_label(path: &Path) -> String {
+        let raw = path.to_string_lossy();
+        raw.strip_prefix(r"\\?\").unwrap_or(&raw).to_owned()
+    }
+
+    fn compact_path_label(raw: &str, max_chars: usize) -> String {
+        let normalized = raw.strip_prefix(r"\\?\").unwrap_or(raw);
+        let count = normalized.chars().count();
+        if count <= max_chars {
+            return normalized.to_owned();
+        }
+        let keep = max_chars.saturating_sub(1);
+        let mut out = String::from("…");
+        out.extend(normalized.chars().skip(count.saturating_sub(keep)));
+        out
+    }
+
+    fn history_change_counts(summary: DiffSummary) -> HistoryChangeCounts {
+        HistoryChangeCounts {
+            added: summary.added,
+            removed: summary.removed,
+            modified: summary.modified,
+            renamed: summary.renamed,
+            bytes_added: summary.bytes_added,
+            bytes_removed: summary.bytes_removed,
+        }
+    }
+
+    fn history_note_kind(kind: SnapshotKind) -> HistoryNoteKind {
+        match kind {
+            SnapshotKind::Initial => HistoryNoteKind::Initial,
+            SnapshotKind::Change => HistoryNoteKind::Change,
+            SnapshotKind::RestorePoint => HistoryNoteKind::RestorePoint,
+            SnapshotKind::Restore => HistoryNoteKind::Restore,
+            SnapshotKind::AutoRestorePoint => HistoryNoteKind::AutoRestorePoint,
+            SnapshotKind::Merge => HistoryNoteKind::Merge,
+        }
+    }
+
+    fn history_branch_kind(kind: BranchKind) -> HistoryBranchKind {
+        match kind {
+            BranchKind::Main => HistoryBranchKind::Main,
+            BranchKind::Alternative => HistoryBranchKind::Alternative,
+            BranchKind::Manual => HistoryBranchKind::Manual,
+        }
+    }
+
+    fn history_diff_kind(kind: ChangeKind) -> HistoryDiffKind {
+        match kind {
+            ChangeKind::Added => HistoryDiffKind::Added,
+            ChangeKind::Removed => HistoryDiffKind::Removed,
+            ChangeKind::Modified => HistoryDiffKind::Modified,
+            ChangeKind::Renamed => HistoryDiffKind::Renamed,
+        }
+    }
+
+    fn history_diff_row(change: &core_history::Change) -> HistoryDiffRow {
+        HistoryDiffRow {
+            kind: Some(history_diff_kind(change.kind)),
+            path: change.path.clone(),
+            from_path: change.from_path.clone(),
+            size_before: change.size_before,
+            size_after: change.size_after,
+            is_dir: change.is_dir,
+        }
+    }
+
+    fn civil_days(year: i64, month: i64, day: i64) -> i64 {
+        let y = year - i64::from(month <= 2);
+        let era = if y >= 0 { y } else { y - 399 } / 400;
+        let yoe = y - era * 400;
+        let mp = (month + 9) % 12;
+        let doy = (153 * mp + 2) / 5 + day - 1;
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+        era * 146_097 + doe - 719_468
+    }
+
+    fn local_system_time(timestamp_ms: i64) -> Option<SYSTEMTIME> {
+        if timestamp_ms < -11_644_473_600_000 {
+            return None;
+        }
+        let ticks = (timestamp_ms + 11_644_473_600_000).checked_mul(10_000)?;
+        let utc = FILETIME {
+            dwLowDateTime: (ticks & 0xFFFF_FFFF) as u32,
+            dwHighDateTime: (ticks >> 32) as u32,
+        };
+        let mut utc_st = SYSTEMTIME::default();
+        // SAFETY: `utc` is a valid FILETIME and `utc_st` is a valid out pointer.
+        if unsafe { FileTimeToSystemTime(&utc, &mut utc_st) }.is_err() {
+            return None;
+        }
+        let mut local = SYSTEMTIME::default();
+        // SAFETY: Both stack SYSTEMTIME values are valid; NULL selects the current time zone.
+        if unsafe { SystemTimeToTzSpecificLocalTime(None, &utc_st, &mut local) }.is_err() {
+            return None;
+        }
+        Some(local)
+    }
+
+    fn history_time_label(timestamp_ms: i64, lang: UiLang) -> String {
+        let Some(st) = local_system_time(timestamp_ms) else {
+            return format!("{}", timestamp_ms);
+        };
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .and_then(|duration| i64::try_from(duration.as_millis()).ok())
+            .unwrap_or_default();
+        let Some(now) = local_system_time(now_ms) else {
+            return format!("{}", timestamp_ms);
+        };
+        let days = civil_days(
+            i64::from(now.wYear),
+            i64::from(now.wMonth),
+            i64::from(now.wDay),
+        ) - civil_days(
+            i64::from(st.wYear),
+            i64::from(st.wMonth),
+            i64::from(st.wDay),
+        );
+        let day_prefix = match lang {
+            UiLang::Zh => match days {
+                0 => "今天".to_owned(),
+                1 => "昨天".to_owned(),
+                _ if i64::from(st.wYear) == i64::from(now.wYear) => {
+                    format!("{}月{}日", st.wMonth, st.wDay)
+                }
+                _ => format!("{}年{}月{}日", st.wYear, st.wMonth, st.wDay),
+            },
+            UiLang::En => {
+                const MONTHS: [&str; 12] = [
+                    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov",
+                    "Dec",
+                ];
+                let month = MONTHS
+                    .get(st.wMonth.saturating_sub(1) as usize)
+                    .copied()
+                    .unwrap_or("—");
+                match days {
+                    0 => "Today".to_owned(),
+                    1 => "Yesterday".to_owned(),
+                    _ if st.wYear == now.wYear => format!("{month} {}", st.wDay),
+                    _ => format!("{month} {}, {}", st.wDay, st.wYear),
+                }
+            }
+        };
+        format!("{day_prefix} {:02}:{:02}", st.wHour, st.wMinute)
+    }
+
+    fn automatic_change_title(counts: HistoryChangeCounts, lang: UiLang) -> String {
+        let only_renamed =
+            counts.renamed > 0 && counts.added == 0 && counts.removed == 0 && counts.modified == 0;
+        let only_added =
+            counts.added > 0 && counts.renamed == 0 && counts.removed == 0 && counts.modified == 0;
+        let only_removed =
+            counts.removed > 0 && counts.renamed == 0 && counts.added == 0 && counts.modified == 0;
+        let only_modified =
+            counts.modified > 0 && counts.renamed == 0 && counts.added == 0 && counts.removed == 0;
+        let total = counts.total();
+        match (lang, only_renamed, only_added, only_removed, only_modified) {
+            (UiLang::Zh, true, ..) => format!("移动或重命名了 {total} 个项目"),
+            (UiLang::En, true, ..) => format!("Moved or renamed {total} items"),
+            (UiLang::Zh, false, true, ..) => format!("新增了 {total} 个项目"),
+            (UiLang::En, false, true, ..) => format!("Added {total} items"),
+            (UiLang::Zh, false, false, true, _) => format!("移除了 {total} 个项目"),
+            (UiLang::En, false, false, true, _) => format!("Removed {total} items"),
+            (UiLang::Zh, false, false, false, true) => format!("修改了 {total} 个项目"),
+            (UiLang::En, false, false, false, true) => format!("Changed {total} items"),
+            (UiLang::Zh, ..) => format!("更新了 {total} 个项目"),
+            (UiLang::En, ..) => format!("Updated {total} items"),
+        }
+    }
+
+    fn snapshot_titles(snapshots: &[Snapshot], lang: UiLang) -> HashMap<u64, String> {
+        let mut titles: HashMap<u64, String> = HashMap::new();
+        for snapshot in snapshots {
+            let title = if !snapshot.title.is_empty() {
+                snapshot.title.clone()
+            } else {
+                match snapshot.kind {
+                    SnapshotKind::Initial => match lang {
+                        UiLang::Zh => "初始状态".into(),
+                        UiLang::En => "Initial state".into(),
+                    },
+                    SnapshotKind::Change => {
+                        automatic_change_title(history_change_counts(snapshot.stats), lang)
+                    }
+                    SnapshotKind::RestorePoint => match lang {
+                        UiLang::Zh => "保存了此刻的文件".into(),
+                        UiLang::En => "Saved this moment".into(),
+                    },
+                    SnapshotKind::AutoRestorePoint => match lang {
+                        UiLang::Zh => "恢复前自动保存".into(),
+                        UiLang::En => "Saved automatically".into(),
+                    },
+                    SnapshotKind::Restore => match lang {
+                        UiLang::Zh => "回到了更早的时间点".into(),
+                        UiLang::En => "Went back to an earlier moment".into(),
+                    },
+                    SnapshotKind::Merge => match lang {
+                        UiLang::Zh => "合并了另一种方案".into(),
+                        UiLang::En => "Merged another plan".into(),
+                    },
+                }
+            };
+            titles.insert(snapshot.id.0, title);
+        }
+        // Resolve restore titles after all ordinary titles exist.
+        for snapshot in snapshots {
+            if snapshot.kind == SnapshotKind::Restore && snapshot.title.is_empty() {
+                let target = snapshot
+                    .restored_from
+                    .or_else(|| snapshot.parents.first().copied())
+                    .and_then(|id| titles.get(&id.0).cloned());
+                let resolved = match (lang, target) {
+                    (UiLang::Zh, Some(target)) => format!("回到「{target}」"),
+                    (UiLang::En, Some(target)) => format!("Went back to “{target}”"),
+                    (UiLang::Zh, None) => "回到了更早的时间点".into(),
+                    (UiLang::En, None) => "Went back to an earlier moment".into(),
+                };
+                titles.insert(snapshot.id.0, resolved);
+            }
+        }
+        for snapshot in snapshots {
+            if snapshot.pinned {
+                if let Some(title) = titles.get_mut(&snapshot.id.0) {
+                    title.push_str(match lang {
+                        UiLang::Zh => " · 已固定",
+                        UiLang::En => " · Pinned",
+                    });
+                }
+            }
+        }
+        titles
+    }
+
+    fn snapshot_subtitle(snapshot: &Snapshot, lang: UiLang) -> String {
+        match snapshot.kind {
+            SnapshotKind::Initial => match lang {
+                UiLang::Zh => "开始记录这个文件夹".into(),
+                UiLang::En => "History started tracking this folder".into(),
+            },
+            SnapshotKind::Change => {
+                let counts = history_change_counts(snapshot.stats);
+                if counts.is_empty() {
+                    match lang {
+                        UiLang::Zh => "文件内容没有变化".into(),
+                        UiLang::En => "No files changed".into(),
+                    }
+                } else {
+                    i18n::history_change_summary(lang, &counts, true)
+                }
+            }
+            SnapshotKind::RestorePoint => match lang {
+                UiLang::Zh => "你手动收藏的还原点，随时可以回来".into(),
+                UiLang::En => "A moment you chose to keep; come back any time".into(),
+            },
+            SnapshotKind::AutoRestorePoint => match lang {
+                UiLang::Zh => "恢复前自动保存；你可以随时回到这里".into(),
+                UiLang::En => "Auto-saved before restoring; you can always return here".into(),
+            },
+            SnapshotKind::Restore => match lang {
+                UiLang::Zh => "恢复前的状态已自动保存，可随时撤销这次恢复".into(),
+                UiLang::En => {
+                    "The state before restoring was auto-saved; this restore can be undone".into()
+                }
+            },
+            SnapshotKind::Merge => {
+                let counts = history_change_counts(snapshot.stats);
+                let changes = i18n::history_change_summary(lang, &counts, true);
+                match (lang, changes.is_empty()) {
+                    (UiLang::Zh, true) => "已保留两个方案；合并前的状态已自动保存".into(),
+                    (UiLang::En, true) => {
+                        "Both plans kept; the pre-merge state was auto-saved".into()
+                    }
+                    (UiLang::Zh, false) => format!("{changes}；合并前的状态已自动保存"),
+                    (UiLang::En, false) => format!("{changes}; the pre-merge state was auto-saved"),
+                }
+            }
+        }
+    }
+
+    fn build_history_overview_locked(
+        store: &mut HistoryStore,
+        lang: UiLang,
+    ) -> Result<HistoryOverview, HistoryError> {
+        store.ensure_initial()?;
+        let _ = store.sync()?;
+        overview_from_store(store, lang)
+    }
+
+    fn overview_from_store(
+        store: &HistoryStore,
+        lang: UiLang,
+    ) -> Result<HistoryOverview, HistoryError> {
+        let snapshots = store.list_snapshots()?;
+        let branches = store.list_branches()?;
+        let active = store
+            .active_branch()?
+            .ok_or_else(|| HistoryError::Invalid("no current plan".into()))?;
+        let storage = store.storage_stats()?;
+        let titles = snapshot_titles(&snapshots, lang);
+        let mut notes: Vec<HistoryNoteView> = snapshots
+            .iter()
+            .map(|snapshot| HistoryNoteView {
+                id: snapshot.id.0,
+                parents: snapshot.parents.iter().map(|id| id.0).collect(),
+                title: titles
+                    .get(&snapshot.id.0)
+                    .cloned()
+                    .unwrap_or_else(|| snapshot.id.0.to_string()),
+                subtitle: snapshot_subtitle(snapshot, lang),
+                time_label: history_time_label(snapshot.created_ms, lang),
+                created_ms: snapshot.created_ms,
+                kind: history_note_kind(snapshot.kind),
+                is_current: snapshot.id == active.tip,
+                pinned: snapshot.pinned,
+                restored_from: snapshot.restored_from.map(|id| id.0),
+                auto_point: snapshot.auto_point.map(|id| id.0),
+                merged_from: snapshot.merged_from.map(|id| id.0),
+                counts: history_change_counts(snapshot.stats),
+            })
+            .collect();
+        notes.sort_by_key(|note| std::cmp::Reverse((note.created_ms, note.id)));
+        Ok(HistoryOverview {
+            root_label: display_root_label(store.root()),
+            current_branch: active.id.0,
+            notes,
+            branches: branches
+                .into_iter()
+                .map(|branch| HistoryBranchView {
+                    id: branch.id.0,
+                    name: branch.name,
+                    kind: history_branch_kind(branch.kind),
+                    tip: branch.tip.0,
+                    created_ms: branch.created_ms,
+                })
+                .collect(),
+            storage: HistoryStorageView {
+                total_disk_bytes: storage.total_disk_bytes,
+                content_bytes: storage.content_bytes,
+                metadata_bytes: storage.metadata_bytes,
+                logical_bytes: storage.logical_bytes,
+                saved_bytes: storage.saved_bytes,
+                snapshot_count: storage.snapshot_count,
+                blob_count: storage.blob_count,
+            },
+        })
+    }
+
+    fn build_restore_plan_view(
+        store: &HistoryStore,
+        plan: &RestorePlan,
+        lang: UiLang,
+    ) -> Result<HistoryRestorePlanView, HistoryError> {
+        let snapshots = store.list_snapshots()?;
+        let titles = snapshot_titles(&snapshots, lang);
+        Ok(HistoryRestorePlanView {
+            plan_token: plan.plan_token.clone(),
+            selected_paths: match &plan.scope {
+                core_history::RestoreScope::WholeFolder => Vec::new(),
+                core_history::RestoreScope::Selected(paths) => paths.clone(),
+            },
+            target: plan.target.0,
+            target_title: titles
+                .get(&plan.target.0)
+                .cloned()
+                .unwrap_or_else(|| "—".into()),
+            target_time: history_time_label(plan.target_created_ms, lang),
+            target_kind: history_note_kind(plan.target_kind),
+            target_is_auto_point: plan.target_kind == SnapshotKind::AutoRestorePoint,
+            rows: plan.changes.iter().map(history_diff_row).collect(),
+            counts: history_change_counts(plan.summary),
+            unchanged: plan.unchanged,
+            target_file_count: plan.target_file_count,
+            target_bytes: plan.target_bytes,
+            required_bytes: plan.required_bytes,
+            available_bytes: plan.available_bytes,
+            unknown_paths: plan
+                .unknown_paths
+                .iter()
+                .map(|issue| format!("{} — {}", issue.path, issue.reason))
+                .collect(),
+            backup_dir: compact_path_label(&plan.backup_dir, 58),
+        })
+    }
+
+    fn build_merge_plan_view(
+        store: &HistoryStore,
+        plan: &MergePlan,
+        lang: UiLang,
+    ) -> Result<HistoryMergePlanView, HistoryError> {
+        let snapshots = store.list_snapshots()?;
+        let titles = snapshot_titles(&snapshots, lang);
+        let mut conflict_paths: HashSet<String> = HashSet::new();
+        let mut rows: Vec<HistoryDiffRow> = Vec::new();
+        for conflict in &plan.conflicts {
+            conflict_paths.insert(conflict.path.clone());
+            rows.push(HistoryDiffRow {
+                kind: Some(HistoryDiffKind::Modified),
+                path: conflict.path.clone(),
+                from_path: None,
+                size_before: None,
+                size_after: None,
+                is_dir: false,
+            });
+        }
+        for change in &plan.changes {
+            if !conflict_paths.contains(&change.path) {
+                rows.push(history_diff_row(change));
+            }
+        }
+        Ok(HistoryMergePlanView {
+            plan_token: plan.plan_token.clone(),
+            other: plan.other.0,
+            other_title: titles
+                .get(&plan.other.0)
+                .cloned()
+                .unwrap_or_else(|| "—".into()),
+            current_title: titles
+                .get(&plan.current.0)
+                .cloned()
+                .unwrap_or_else(|| "—".into()),
+            rows,
+            counts: history_change_counts(plan.summary),
+            conflicts: plan
+                .conflicts
+                .iter()
+                .map(|conflict| conflict.path.clone())
+                .collect(),
+            is_noop: plan.is_noop,
+        })
+    }
+
+    fn build_gc_plan_view(preview: GcPreview, forget_undo_links: bool) -> HistoryGcPlanView {
+        HistoryGcPlanView {
+            reclaimable_bytes: preview.reclaimable_bytes,
+            snapshots: preview.obsolete_snapshots,
+            trees: preview.obsolete_trees,
+            blobs: preview.obsolete_blobs,
+            cleared_undo_links: preview.cleared_undo_links,
+            forget_undo_links,
+        }
+    }
+
+    fn build_recovery_view(view: &core_history::RecoveryView) -> HistoryRecoveryView {
+        HistoryRecoveryView {
+            transaction_id: view.transaction_id.clone(),
+            kind: view.kind.clone(),
+            phase: view.phase.clone(),
+            baseline_snapshot: view.baseline_snapshot,
+            backup_dir: view.backup_dir.clone(),
+            changes: view.changes.iter().map(history_diff_row).collect(),
+            retained: view
+                .retained
+                .iter()
+                .map(|item| format!("{}  ·  {}", item.state, item.path))
+                .collect(),
+            ambiguous: view.ambiguous.clone(),
+            errors: view.errors.clone(),
+        }
+    }
+
+    fn build_git_summary(
+        repo: &mut core_git::Repository,
+    ) -> Result<HistoryGitSummary, core_git::GitError> {
+        let head = repo.head()?;
+        let status = repo.status()?;
+        let graph = repo.graph(5)?;
+        Ok(HistoryGitSummary {
+            branch: head.branch,
+            head_short: head
+                .oid
+                .as_deref()
+                .map(|id| id.chars().take(8).collect())
+                .unwrap_or_default(),
+            staged: status.staged.len(),
+            unstaged: status.unstaged.len(),
+            untracked: status.untracked.len(),
+            conflicted: status.conflicted.len(),
+            recent: graph
+                .commits
+                .into_iter()
+                .take(3)
+                .map(|commit| HistoryGitCommitView {
+                    id_short: commit.id.chars().take(8).collect(),
+                    summary: commit.summary,
+                })
+                .collect(),
+        })
+    }
+
+    fn build_preview_action(preview: core_history::FolderPreview, token: u64) -> Action {
+        let rows = preview
+            .entries
+            .into_iter()
+            .map(|entry| HistoryFileRow {
+                name: entry.name,
+                path: entry.path,
+                is_dir: entry.is_dir,
+                size: entry.size,
+                modified_ms: entry.modified_ms,
+            })
+            .collect();
+        Action::HistoryPreviewLoaded {
+            snapshot_id: preview.snapshot.0,
+            folder: preview.folder,
+            token,
+            rows,
+            total_files: preview.total_files,
+            total_bytes: preview.total_bytes,
+        }
+    }
+
     struct AppController {
         hwnd: HWND,
         external_drag: Vec<VfsPath>,
@@ -181,6 +743,11 @@ mod win_main {
         tracking_mouse: bool,
         dragging_sidebar: bool,
         dragging_scrollbar: Option<PaneId>,
+        history_tx: mpsc::Sender<HistoryEvent>,
+        history_rx: mpsc::Receiver<HistoryEvent>,
+        history_session: Option<HistorySession>,
+        history_generation: u64,
+        last_history_checkpoint: Instant,
         smoke_exit_ms: Option<u32>,
     }
 
@@ -222,6 +789,7 @@ mod win_main {
             let (state, init_effects) =
                 AppState::new(left_start, right_start, Some(os_win::compare_names_natural));
             let (action_tx, action_rx) = mpsc::channel();
+            let (history_tx, history_rx) = mpsc::channel();
 
             Ok((
                 Self {
@@ -252,6 +820,11 @@ mod win_main {
                     tracking_mouse: false,
                     dragging_sidebar: false,
                     dragging_scrollbar: None,
+                    history_tx,
+                    history_rx,
+                    history_session: None,
+                    history_generation: 0,
+                    last_history_checkpoint: Instant::now() - Duration::from_secs(30),
                     smoke_exit_ms,
                 },
                 init_effects,
@@ -548,6 +1121,16 @@ mod win_main {
             let had_toast = self.state.toast.clone();
             let query_menu = matches!(action, Action::OpenContextMenu { row: Some(_), .. });
             let export = matches!(action, Action::CopySelection(_) | Action::CutSelection(_));
+            let maybe_checkpoint = matches!(
+                &action,
+                Action::Refresh(_)
+                    | Action::RefreshOrStop(_)
+                    | Action::ShowToast {
+                        level: ToastLevel::Success,
+                        ..
+                    }
+                    | Action::SnapshotLoaded { .. }
+            );
             let effects = self.state.dispatch(action);
             if export {
                 if let Some(files) = &self.state.clipboard {
@@ -582,6 +1165,9 @@ mod win_main {
             self.sync_preview();
             if self.state.toast != had_toast && self.state.toast.is_some() {
                 self.schedule_toast_timer();
+            }
+            if maybe_checkpoint {
+                self.maybe_auto_checkpoint_history();
             }
         }
 
@@ -1220,6 +1806,48 @@ mod win_main {
                     Effect::StartOleDrag { paths, .. } => {
                         self.external_drag = paths;
                     }
+                    Effect::HistoryLoadOverview => self.begin_history_load(),
+                    Effect::HistoryGitProbe => self.spawn_history_git_probe(),
+                    Effect::HistoryGitStageAll => self.spawn_history_git_write(true),
+                    Effect::HistoryGitUnstageAll => self.spawn_history_git_write(false),
+                    Effect::HistoryLoadPreview {
+                        snapshot_id,
+                        folder,
+                        token,
+                    } => self.spawn_history_preview(snapshot_id, folder, token),
+                    Effect::HistoryLoadCompare { token, from, to } => {
+                        self.spawn_history_compare(token, from, to)
+                    }
+                    Effect::HistoryPlanRestore { target } => {
+                        self.spawn_history_plan_restore(target)
+                    }
+                    Effect::HistoryPlanRestorePath { target, path } => {
+                        self.spawn_history_plan_restore_path(target, path)
+                    }
+                    Effect::HistoryRestore { target, plan_token } => {
+                        self.spawn_history_restore(target, plan_token)
+                    }
+                    Effect::HistorySaveAs { target } => self.spawn_history_save_as(target),
+                    Effect::HistoryTogglePin {
+                        snapshot_id,
+                        pinned,
+                    } => self.spawn_history_toggle_pin(snapshot_id, pinned),
+                    Effect::HistoryCreateRestorePoint => self.spawn_history_create_point(),
+                    Effect::HistoryPlanMerge { other } => self.spawn_history_plan_merge(other),
+                    Effect::HistoryMerge {
+                        other,
+                        policy,
+                        plan_token,
+                    } => self.spawn_history_merge(other, policy, plan_token),
+                    Effect::HistoryPlanGc { forget_undo_links } => {
+                        self.spawn_history_plan_gc(forget_undo_links)
+                    }
+                    Effect::HistoryGc { forget_undo_links } => {
+                        self.spawn_history_gc(forget_undo_links)
+                    }
+                    Effect::HistoryRetryRecovery => self.spawn_history_retry_recovery(),
+                    Effect::HistoryAcceptRecovery => self.spawn_history_accept_recovery(),
+                    Effect::HistoryExportRecovery => self.spawn_history_export_recovery(),
                     Effect::SyncNativeTheme(mode) => {
                         if !self.hwnd.0.is_null() {
                             apply_dwm_chrome(self.hwnd, mode);
@@ -1237,7 +1865,1075 @@ mod win_main {
             }
         }
 
+        fn handle_history_hit(&mut self, hit: HitTarget) -> bool {
+            match hit {
+                HitTarget::ToggleHistory => {
+                    if self.state.history_open() {
+                        self.dispatch_action(Action::CloseHistory);
+                    } else {
+                        self.dispatch_action(Action::OpenHistory);
+                    }
+                    true
+                }
+                HitTarget::HistoryClose => {
+                    self.dispatch_action(Action::CloseHistory);
+                    true
+                }
+                HitTarget::HistoryCreatePoint => {
+                    self.dispatch_action(Action::HistoryRequestCreatePoint);
+                    true
+                }
+                HitTarget::HistoryRequestGc => {
+                    self.dispatch_action(Action::HistoryRequestGc);
+                    true
+                }
+                HitTarget::HistoryModeTab { mode } => {
+                    self.dispatch_action(Action::SetHistoryMode(mode));
+                    true
+                }
+                HitTarget::HistoryNote { snapshot_id } => {
+                    self.dispatch_action(Action::HistorySelectNote(snapshot_id));
+                    true
+                }
+                HitTarget::HistoryPreviewRow { index } => {
+                    let picked = self.state.history().and_then(|ui| {
+                        let target = ui.selected_note?;
+                        let row = ui.preview_rows.get(index)?;
+                        (!row.is_dir).then(|| (target, row.path.clone()))
+                    });
+                    if let Some((target, path)) = picked {
+                        self.dispatch_action(Action::HistoryRequestRestorePath { target, path });
+                    }
+                    true
+                }
+                HitTarget::HistoryPreviewParent => {
+                    self.dispatch_action(Action::HistoryPreviewParent);
+                    true
+                }
+                HitTarget::HistoryCompareWithCurrent => {
+                    self.dispatch_action(Action::HistoryCompareWithCurrent);
+                    true
+                }
+                HitTarget::HistoryReturnNow => {
+                    self.dispatch_action(Action::HistoryReturnToNow);
+                    true
+                }
+                HitTarget::HistoryOpenGitActions => {
+                    self.dispatch_action(Action::HistoryOpenGitActions);
+                    true
+                }
+                HitTarget::HistoryGitStageAll => {
+                    self.dispatch_action(Action::HistoryGitStageAll);
+                    true
+                }
+                HitTarget::HistoryGitUnstageAll => {
+                    self.dispatch_action(Action::HistoryGitUnstageAll);
+                    true
+                }
+                HitTarget::HistoryGraphZoomOut => {
+                    self.dispatch_action(Action::HistoryGraphZoom { delta: -0.15 });
+                    true
+                }
+                HitTarget::HistoryGraphZoomIn => {
+                    self.dispatch_action(Action::HistoryGraphZoom { delta: 0.15 });
+                    true
+                }
+                HitTarget::HistoryGraphFit => {
+                    self.dispatch_action(Action::HistoryGraphFit);
+                    true
+                }
+                HitTarget::HistoryGraphFold => {
+                    self.dispatch_action(Action::HistoryGraphToggleFold);
+                    true
+                }
+                HitTarget::HistoryGraphLocateCurrent => {
+                    self.dispatch_action(Action::HistoryGraphLocateCurrent);
+                    true
+                }
+                HitTarget::HistoryTutorialOpen => {
+                    self.dispatch_action(Action::HistoryTutorialStart);
+                    true
+                }
+                HitTarget::HistoryTutorialAdvance => {
+                    self.dispatch_action(Action::HistoryTutorialAdvance);
+                    true
+                }
+                HitTarget::HistoryTutorialBack => {
+                    self.dispatch_action(Action::HistoryTutorialBack);
+                    true
+                }
+                HitTarget::HistoryTutorialReset => {
+                    self.dispatch_action(Action::HistoryTutorialReset);
+                    true
+                }
+                HitTarget::HistoryTutorialExit => {
+                    self.dispatch_action(Action::HistoryTutorialExit);
+                    true
+                }
+                HitTarget::HistoryRestore { target } => {
+                    self.dispatch_action(Action::HistoryRequestRestore { target });
+                    true
+                }
+                HitTarget::HistoryTogglePin { snapshot_id } => {
+                    self.dispatch_action(Action::HistoryTogglePin { snapshot_id });
+                    true
+                }
+                HitTarget::HistoryUndo { target } => {
+                    self.dispatch_action(Action::HistoryRequestUndo { target });
+                    true
+                }
+                HitTarget::HistoryMerge { other } => {
+                    self.dispatch_action(Action::HistoryRequestMerge { other });
+                    true
+                }
+                HitTarget::HistoryCompareStep { side, delta } => {
+                    self.dispatch_action(Action::HistoryCompareStep { side, delta });
+                    true
+                }
+                HitTarget::HistoryCompareSwap => {
+                    self.dispatch_action(Action::HistoryCompareSwap);
+                    true
+                }
+                HitTarget::HistoryCancelDialog => {
+                    self.dispatch_action(Action::HistoryCancelDialog);
+                    true
+                }
+                HitTarget::HistoryConfirmRestore => {
+                    self.dispatch_action(Action::HistoryConfirmRestore);
+                    true
+                }
+                HitTarget::HistorySaveAs => {
+                    self.dispatch_action(Action::HistorySaveAs);
+                    true
+                }
+                HitTarget::HistoryConfirmMerge { policy } => {
+                    self.dispatch_action(Action::HistoryConfirmMerge { policy });
+                    true
+                }
+                HitTarget::HistoryConfirmGc => {
+                    self.dispatch_action(Action::HistoryConfirmGc);
+                    true
+                }
+                HitTarget::HistoryToggleGcForgetLinks => {
+                    self.dispatch_action(Action::HistoryToggleGcForgetLinks);
+                    true
+                }
+                HitTarget::HistoryConfirmDialogAlt => {
+                    self.dispatch_action(Action::HistoryConfirmMerge {
+                        policy: HistoryMergeChoice::TakeOther,
+                    });
+                    true
+                }
+                HitTarget::HistoryRecoveryRetry => {
+                    self.dispatch_action(Action::HistoryRecoveryRetry);
+                    true
+                }
+                HitTarget::HistoryRecoveryAccept => {
+                    self.dispatch_action(Action::HistoryRecoveryAccept);
+                    true
+                }
+                HitTarget::HistoryRecoveryExport => {
+                    self.dispatch_action(Action::HistoryRecoveryExport);
+                    true
+                }
+                _ => false,
+            }
+        }
+
+        fn history_handle(&self) -> Option<(u64, Arc<Mutex<HistoryStore>>)> {
+            self.history_session
+                .as_ref()
+                .map(|session| (self.history_generation, Arc::clone(&session.store)))
+        }
+
+        fn begin_history_load(&mut self) {
+            let Some(tab) = self.state.pane(self.state.active_pane).active() else {
+                return;
+            };
+            let vfs_path = tab.path.clone();
+            if vfs_path.is_virtual() || vfs_path.is_archive() {
+                let _ = self.action_tx.send(Action::HistoryLoadFailed(
+                    "File history is available for folders, not virtual or archive views".into(),
+                ));
+                wake_ui(self.hwnd.0 as isize);
+                return;
+            }
+            let origin_path = PathBuf::from(vfs_path.to_platform_display(true));
+            self.history_generation = self.history_generation.wrapping_add(1);
+            let generation = self.history_generation;
+            let tx = self.history_tx.clone();
+            let raw = self.hwnd.0 as isize;
+            let lang = self.lang;
+            let reusable = self
+                .history_session
+                .as_ref()
+                .filter(|session| session.origin_path == origin_path)
+                .map(|session| (Arc::clone(&session.store), session.root_label.clone()));
+            if let Some((store, root_label)) = reusable {
+                self.runtime.spawn_blocking(move || {
+                    let result = lock_history(&store).and_then(|mut guard| {
+                        if let Some(view) = guard.pending_recovery()? {
+                            return Ok(Action::HistoryRecoveryViewLoaded(Box::new(
+                                build_recovery_view(&view),
+                            )));
+                        }
+                        let mut overview = build_history_overview_locked(&mut guard, lang)?;
+                        overview.root_label = root_label;
+                        Ok(Action::HistoryOverviewLoaded(Box::new(overview)))
+                    });
+                    let action =
+                        result.unwrap_or_else(|err| Action::HistoryLoadFailed(err.to_string()));
+                    let _ = tx.send(HistoryEvent::Action { generation, action });
+                    wake_ui(raw);
+                });
+                return;
+            }
+            self.history_session = None;
+            self.runtime.spawn_blocking(move || {
+                let requested_path = origin_path.clone();
+                let result = (|| -> Result<OpenedHistory, HistoryError> {
+                    let mut store = HistoryStore::open_default(&origin_path)?;
+                    let recovery = store.pending_recovery()?;
+                    let overview = if recovery.is_some() {
+                        None
+                    } else {
+                        Some(build_history_overview_locked(&mut store, lang)?)
+                    };
+                    let root_label = display_root_label(store.root());
+                    Ok(OpenedHistory {
+                        store: Arc::new(Mutex::new(store)),
+                        overview,
+                        recovery,
+                        root_label,
+                        origin_path: requested_path,
+                    })
+                })();
+                match result {
+                    Ok(mut opened) => {
+                        let root_label = opened.root_label.clone();
+                        let recovery = opened.recovery.take();
+                        let _ = tx.send(HistoryEvent::Opened {
+                            generation,
+                            origin_path: opened.origin_path.clone(),
+                            root_label: opened.root_label.clone(),
+                            store: Arc::clone(&opened.store),
+                        });
+                        let action = if let Some(view) = recovery {
+                            Action::HistoryRecoveryViewLoaded(Box::new(build_recovery_view(&view)))
+                        } else if let Some(mut overview) = opened.overview.take() {
+                            overview.root_label = root_label;
+                            Action::HistoryOverviewLoaded(Box::new(overview))
+                        } else {
+                            Action::HistoryLoadFailed("history loader returned no state".into())
+                        };
+                        let _ = tx.send(HistoryEvent::Action { generation, action });
+                    }
+                    Err(err) => {
+                        let _ = tx.send(HistoryEvent::Action {
+                            generation,
+                            action: Action::HistoryLoadFailed(err.to_string()),
+                        });
+                    }
+                }
+                wake_ui(raw);
+            });
+        }
+
+        fn spawn_history_git_probe(&mut self) {
+            let Some((generation, store)) = self.history_handle() else {
+                return;
+            };
+            let tx = self.history_tx.clone();
+            let raw = self.hwnd.0 as isize;
+            self.runtime.spawn_blocking(move || {
+                let root = match lock_history(&store) {
+                    Ok(guard) => guard.root().to_path_buf(),
+                    Err(err) => {
+                        let _ = tx.send(HistoryEvent::Action {
+                            generation,
+                            action: Action::HistoryGitProbeFinished {
+                                summary: None,
+                                error: Some(err.to_string()),
+                            },
+                        });
+                        wake_ui(raw);
+                        return;
+                    }
+                };
+                let result: Result<Option<HistoryGitSummary>, String> =
+                    match core_git::Repository::discover(&root) {
+                        Ok(mut repo) => build_git_summary(&mut repo)
+                            .map(Some)
+                            .map_err(|err| err.to_string()),
+                        Err(core_git::GitError::NotRepository(_)) => Ok(None),
+                        Err(err) => Err(err.to_string()),
+                    };
+                let action = match result {
+                    Ok(summary) => Action::HistoryGitProbeFinished {
+                        summary: summary.map(Box::new),
+                        error: None,
+                    },
+                    Err(error) => Action::HistoryGitProbeFinished {
+                        summary: None,
+                        error: Some(error),
+                    },
+                };
+                let _ = tx.send(HistoryEvent::Action { generation, action });
+                wake_ui(raw);
+            });
+        }
+
+        fn spawn_history_git_write(&mut self, stage_all: bool) {
+            let Some((generation, store)) = self.history_handle() else {
+                return;
+            };
+            let tx = self.history_tx.clone();
+            let raw = self.hwnd.0 as isize;
+            self.runtime.spawn_blocking(move || {
+                let root = match lock_history(&store) {
+                    Ok(guard) => guard.root().to_path_buf(),
+                    Err(err) => {
+                        let _ = tx.send(HistoryEvent::Action {
+                            generation,
+                            action: Action::HistoryOperationFinished {
+                                level: ToastLevel::Error,
+                                message: format!("Git update failed: {err}"),
+                            },
+                        });
+                        wake_ui(raw);
+                        return;
+                    }
+                };
+                let result = (|| -> Result<HistoryGitSummary, String> {
+                    let mut repo =
+                        core_git::Repository::discover(&root).map_err(|err| err.to_string())?;
+                    if stage_all {
+                        repo.stage_all().map_err(|err| err.to_string())?;
+                    } else {
+                        repo.unstage_all().map_err(|err| err.to_string())?;
+                    }
+                    build_git_summary(&mut repo).map_err(|err| err.to_string())
+                })();
+                match result {
+                    Ok(summary) => {
+                        let _ = tx.send(HistoryEvent::Action {
+                            generation,
+                            action: Action::HistoryGitProbeFinished {
+                                summary: Some(Box::new(summary)),
+                                error: None,
+                            },
+                        });
+                        let _ = tx.send(HistoryEvent::Action {
+                            generation,
+                            action: Action::HistoryOperationFinished {
+                                level: ToastLevel::Success,
+                                message: if stage_all {
+                                    "Git changes staged".into()
+                                } else {
+                                    "Git staged changes unstaged".into()
+                                },
+                            },
+                        });
+                    }
+                    Err(error) => {
+                        let _ = tx.send(HistoryEvent::Action {
+                            generation,
+                            action: Action::HistoryOperationFinished {
+                                level: ToastLevel::Error,
+                                message: format!("Git update failed: {error}"),
+                            },
+                        });
+                    }
+                }
+                wake_ui(raw);
+            });
+        }
+
+        fn drain_history_events(&mut self) {
+            let mut events = Vec::new();
+            while let Ok(event) = self.history_rx.try_recv() {
+                events.push(event);
+            }
+            for event in events {
+                match event {
+                    HistoryEvent::Opened {
+                        generation,
+                        origin_path,
+                        root_label,
+                        store,
+                    } if generation == self.history_generation => {
+                        self.history_session = Some(HistorySession {
+                            origin_path,
+                            root_label,
+                            store,
+                        });
+                    }
+                    HistoryEvent::Action { generation, action }
+                        if generation == self.history_generation =>
+                    {
+                        self.dispatch_action(action);
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        fn spawn_history_preview(&mut self, snapshot_id: u64, folder: String, token: u64) {
+            let Some((generation, store)) = self.history_handle() else {
+                return;
+            };
+            let tx = self.history_tx.clone();
+            let raw = self.hwnd.0 as isize;
+            self.runtime.spawn_blocking(move || {
+                let result = (|| -> Result<Action, HistoryError> {
+                    let guard = lock_history(&store)?;
+                    let preview = guard.folder(SnapshotId(snapshot_id), &folder)?;
+                    Ok(build_preview_action(preview, token))
+                })();
+                let action = result.unwrap_or_else(|err| Action::HistoryPreviewFailed {
+                    token,
+                    message: err.to_string(),
+                });
+                let _ = tx.send(HistoryEvent::Action { generation, action });
+                wake_ui(raw);
+            });
+        }
+
+        fn spawn_history_compare(&mut self, token: u64, from: u64, to: u64) {
+            let Some((generation, store)) = self.history_handle() else {
+                return;
+            };
+            let tx = self.history_tx.clone();
+            let raw = self.hwnd.0 as isize;
+            self.runtime.spawn_blocking(move || {
+                let result = (|| -> Result<Action, HistoryError> {
+                    let guard = lock_history(&store)?;
+                    let (changes, summary) = guard.diff(SnapshotId(from), SnapshotId(to))?;
+                    Ok(Action::HistoryCompareLoaded {
+                        token,
+                        from,
+                        to,
+                        rows: changes.iter().map(history_diff_row).collect(),
+                        counts: history_change_counts(summary),
+                    })
+                })();
+                let action = result.unwrap_or_else(|err| Action::HistoryCompareFailed {
+                    token,
+                    message: err.to_string(),
+                });
+                let _ = tx.send(HistoryEvent::Action { generation, action });
+                wake_ui(raw);
+            });
+        }
+
+        fn spawn_history_plan_restore(&mut self, target: u64) {
+            let Some((generation, store)) = self.history_handle() else {
+                return;
+            };
+            let tx = self.history_tx.clone();
+            let raw = self.hwnd.0 as isize;
+            let lang = self.lang;
+            self.runtime.spawn_blocking(move || {
+                let result = (|| -> Result<Action, HistoryError> {
+                    let mut guard = lock_history(&store)?;
+                    let plan = guard.plan_restore(SnapshotId(target))?;
+                    let view = build_restore_plan_view(&guard, &plan, lang)?;
+                    Ok(Action::HistoryRestorePlanReady(Box::new(view)))
+                })();
+                let action = result.unwrap_or_else(|err| Action::HistoryOperationFinished {
+                    level: ToastLevel::Error,
+                    message: format!("History restore failed: {err}"),
+                });
+                let _ = tx.send(HistoryEvent::Action { generation, action });
+                wake_ui(raw);
+            });
+        }
+
+        fn spawn_history_plan_restore_path(&mut self, target: u64, path: String) {
+            let Some((generation, store)) = self.history_handle() else {
+                return;
+            };
+            let tx = self.history_tx.clone();
+            let raw = self.hwnd.0 as isize;
+            let lang = self.lang;
+            self.runtime.spawn_blocking(move || {
+                let result = (|| -> Result<Action, HistoryError> {
+                    let mut guard = lock_history(&store)?;
+                    let plan = guard.plan_restore_selected(SnapshotId(target), &[path])?;
+                    let view = build_restore_plan_view(&guard, &plan, lang)?;
+                    Ok(Action::HistoryRestorePlanReady(Box::new(view)))
+                })();
+                let action = result.unwrap_or_else(|err| Action::HistoryOperationFinished {
+                    level: ToastLevel::Error,
+                    message: format!("History restore failed: {err}"),
+                });
+                let _ = tx.send(HistoryEvent::Action { generation, action });
+                wake_ui(raw);
+            });
+        }
+
+        fn spawn_history_restore(&mut self, target: u64, plan_token: String) {
+            let Some((generation, store)) = self.history_handle() else {
+                return;
+            };
+            let tx = self.history_tx.clone();
+            let raw = self.hwnd.0 as isize;
+            let lang = self.lang;
+            self.runtime.spawn_blocking(move || {
+                let result = (|| -> Result<(), HistoryError> {
+                    let mut guard = lock_history(&store)?;
+                    match guard.execute_restore_plan(&plan_token) {
+                        Ok(_) => {
+                            let overview = build_history_overview_locked(&mut guard, lang)?;
+                            let _ = tx.send(HistoryEvent::Action {
+                                generation,
+                                action: Action::HistoryOverviewLoaded(Box::new(overview)),
+                            });
+                            let _ = tx.send(HistoryEvent::Action {
+                                generation,
+                                action: Action::HistoryOperationFinished {
+                                    level: ToastLevel::Success,
+                                    message: "History restored".into(),
+                                },
+                            });
+                            let _ = tx.send(HistoryEvent::Action {
+                                generation,
+                                action: Action::Refresh(PaneId::Left),
+                            });
+                            let _ = tx.send(HistoryEvent::Action {
+                                generation,
+                                action: Action::Refresh(PaneId::Right),
+                            });
+                        }
+                        Err(HistoryError::StalePlan(_)) => {
+                            let plan = guard.plan_restore(SnapshotId(target))?;
+                            let view = build_restore_plan_view(&guard, &plan, lang)?;
+                            let _ = tx.send(HistoryEvent::Action {
+                                generation,
+                                action: Action::HistoryStalePreview(Box::new(
+                                    HistoryStalePreview {
+                                        restore_plan: Some(view),
+                                        merge_plan: None,
+                                        message:
+                                            "Folder changed — impact refreshed. Confirm again."
+                                                .into(),
+                                    },
+                                )),
+                            });
+                        }
+                        Err(err) => {
+                            if let Ok(overview) = overview_from_store(&guard, lang) {
+                                let _ = tx.send(HistoryEvent::Action {
+                                    generation,
+                                    action: Action::HistoryOverviewLoaded(Box::new(overview)),
+                                });
+                            }
+                            let _ = tx.send(HistoryEvent::Action {
+                                generation,
+                                action: Action::HistoryOperationFinished {
+                                    level: ToastLevel::Error,
+                                    message: format!("History restore failed: {err}"),
+                                },
+                            });
+                        }
+                    }
+                    Ok(())
+                })();
+                if let Err(err) = result {
+                    let _ = tx.send(HistoryEvent::Action {
+                        generation,
+                        action: Action::HistoryOperationFinished {
+                            level: ToastLevel::Error,
+                            message: format!("History restore failed: {err}"),
+                        },
+                    });
+                }
+                wake_ui(raw);
+            });
+        }
+
+        fn spawn_history_toggle_pin(&mut self, snapshot_id: u64, pinned: bool) {
+            let Some((generation, store)) = self.history_handle() else {
+                return;
+            };
+            let tx = self.history_tx.clone();
+            let raw = self.hwnd.0 as isize;
+            self.runtime.spawn_blocking(move || {
+                let result = (|| -> Result<Snapshot, HistoryError> {
+                    let mut guard = lock_history(&store)?;
+                    guard.set_snapshot_pinned(SnapshotId(snapshot_id), pinned)
+                })();
+                match result {
+                    Ok(snapshot) => {
+                        let _ = tx.send(HistoryEvent::Action {
+                            generation,
+                            action: Action::HistoryPinStateUpdated {
+                                snapshot_id: snapshot.id.0,
+                                pinned: snapshot.pinned,
+                            },
+                        });
+                        let _ = tx.send(HistoryEvent::Action {
+                            generation,
+                            action: Action::HistoryOperationFinished {
+                                level: ToastLevel::Success,
+                                message: if snapshot.pinned {
+                                    "Pinned point".into()
+                                } else {
+                                    "Unpinned point".into()
+                                },
+                            },
+                        });
+                    }
+                    Err(err) => {
+                        let _ = tx.send(HistoryEvent::Action {
+                            generation,
+                            action: Action::HistoryOperationFinished {
+                                level: ToastLevel::Error,
+                                message: format!("Could not change pin: {err}"),
+                            },
+                        });
+                    }
+                }
+                wake_ui(raw);
+            });
+        }
+
+        fn spawn_history_save_as(&mut self, target: u64) {
+            let Some((generation, store)) = self.history_handle() else {
+                return;
+            };
+            let tx = self.history_tx.clone();
+            let raw = self.hwnd.0 as isize;
+            self.runtime.spawn_blocking(move || {
+                let result = (|| -> Result<core_history::SaveAsOutcome, HistoryError> {
+                    let mut guard = lock_history(&store)?;
+                    let stamp = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|duration| duration.as_millis())
+                        .unwrap_or_default();
+                    let destination = guard
+                        .data_dir()
+                        .join("save-as")
+                        .join(format!("saved-{target}-{stamp}"));
+                    guard.save_snapshot_as(SnapshotId(target), &destination)
+                })();
+                let action = match result {
+                    Ok(saved) => Action::HistoryOperationFinished {
+                        level: ToastLevel::Success,
+                        message: format!("Save-as copy created: {}", saved.destination),
+                    },
+                    Err(err) => Action::HistoryOperationFinished {
+                        level: ToastLevel::Error,
+                        message: format!("Could not save a copy: {err}"),
+                    },
+                };
+                let _ = tx.send(HistoryEvent::Action { generation, action });
+                wake_ui(raw);
+            });
+        }
+
+        fn spawn_history_create_point(&mut self) {
+            let Some((generation, store)) = self.history_handle() else {
+                return;
+            };
+            let tx = self.history_tx.clone();
+            let raw = self.hwnd.0 as isize;
+            let lang = self.lang;
+            self.runtime.spawn_blocking(move || {
+                let result = (|| -> Result<HistoryOverview, HistoryError> {
+                    let mut guard = lock_history(&store)?;
+                    guard.create_restore_point(None)?;
+                    build_history_overview_locked(&mut guard, lang)
+                })();
+                match result {
+                    Ok(overview) => {
+                        let _ = tx.send(HistoryEvent::Action {
+                            generation,
+                            action: Action::HistoryOverviewLoaded(Box::new(overview)),
+                        });
+                        let _ = tx.send(HistoryEvent::Action {
+                            generation,
+                            action: Action::HistoryOperationFinished {
+                                level: ToastLevel::Success,
+                                message: "Restore point created".into(),
+                            },
+                        });
+                    }
+                    Err(err) => {
+                        if let Ok(guard) = lock_history(&store) {
+                            if let Ok(overview) = overview_from_store(&guard, lang) {
+                                let _ = tx.send(HistoryEvent::Action {
+                                    generation,
+                                    action: Action::HistoryOverviewLoaded(Box::new(overview)),
+                                });
+                            }
+                        }
+                        let _ = tx.send(HistoryEvent::Action {
+                            generation,
+                            action: Action::HistoryOperationFinished {
+                                level: ToastLevel::Error,
+                                message: format!("Could not create restore point: {err}"),
+                            },
+                        });
+                    }
+                }
+                wake_ui(raw);
+            });
+        }
+
+        fn spawn_history_plan_merge(&mut self, other: u64) {
+            let Some((generation, store)) = self.history_handle() else {
+                return;
+            };
+            let tx = self.history_tx.clone();
+            let raw = self.hwnd.0 as isize;
+            let lang = self.lang;
+            self.runtime.spawn_blocking(move || {
+                let result = (|| -> Result<Action, HistoryError> {
+                    let mut guard = lock_history(&store)?;
+                    let plan = guard.plan_merge(SnapshotId(other))?;
+                    let view = build_merge_plan_view(&guard, &plan, lang)?;
+                    Ok(Action::HistoryMergePlanReady(Box::new(view)))
+                })();
+                let action = result.unwrap_or_else(|err| Action::HistoryOperationFinished {
+                    level: ToastLevel::Error,
+                    message: format!("Could not merge plans: {err}"),
+                });
+                let _ = tx.send(HistoryEvent::Action { generation, action });
+                wake_ui(raw);
+            });
+        }
+
+        fn spawn_history_merge(
+            &mut self,
+            other: u64,
+            choice: HistoryMergeChoice,
+            plan_token: String,
+        ) {
+            let Some((generation, store)) = self.history_handle() else {
+                return;
+            };
+            let policy = match choice {
+                HistoryMergeChoice::Clean => MergePolicy::RequireClean,
+                HistoryMergeChoice::KeepCurrent => MergePolicy::PreferCurrent,
+                HistoryMergeChoice::TakeOther => MergePolicy::PreferOther,
+            };
+            let tx = self.history_tx.clone();
+            let raw = self.hwnd.0 as isize;
+            let lang = self.lang;
+            self.runtime.spawn_blocking(move || {
+                let result = (|| -> Result<(), HistoryError> {
+                    let mut guard = lock_history(&store)?;
+                    match guard.execute_merge_plan(&plan_token, policy) {
+                        Ok(_) => {
+                            let overview = build_history_overview_locked(&mut guard, lang)?;
+                            let _ = tx.send(HistoryEvent::Action {
+                                generation,
+                                action: Action::HistoryOverviewLoaded(Box::new(overview)),
+                            });
+                            let _ = tx.send(HistoryEvent::Action {
+                                generation,
+                                action: Action::HistoryOperationFinished {
+                                    level: ToastLevel::Success,
+                                    message: "Plans merged".into(),
+                                },
+                            });
+                            let _ = tx.send(HistoryEvent::Action {
+                                generation,
+                                action: Action::Refresh(PaneId::Left),
+                            });
+                            let _ = tx.send(HistoryEvent::Action {
+                                generation,
+                                action: Action::Refresh(PaneId::Right),
+                            });
+                        }
+                        Err(HistoryError::StalePlan(_)) => {
+                            let plan = guard.plan_merge(SnapshotId(other))?;
+                            let view = build_merge_plan_view(&guard, &plan, lang)?;
+                            let _ = tx.send(HistoryEvent::Action {
+                                generation,
+                                action: Action::HistoryStalePreview(Box::new(
+                                    HistoryStalePreview {
+                                        restore_plan: None,
+                                        merge_plan: Some(view),
+                                        message:
+                                            "Plans changed — merge impact refreshed. Confirm again."
+                                                .into(),
+                                    },
+                                )),
+                            });
+                        }
+                        Err(err) => {
+                            if let Ok(overview) = overview_from_store(&guard, lang) {
+                                let _ = tx.send(HistoryEvent::Action {
+                                    generation,
+                                    action: Action::HistoryOverviewLoaded(Box::new(overview)),
+                                });
+                            }
+                            let _ = tx.send(HistoryEvent::Action {
+                                generation,
+                                action: Action::HistoryOperationFinished {
+                                    level: ToastLevel::Error,
+                                    message: format!("Could not merge plans: {err}"),
+                                },
+                            });
+                        }
+                    }
+                    Ok(())
+                })();
+                if let Err(err) = result {
+                    let _ = tx.send(HistoryEvent::Action {
+                        generation,
+                        action: Action::HistoryOperationFinished {
+                            level: ToastLevel::Error,
+                            message: format!("Could not merge plans: {err}"),
+                        },
+                    });
+                }
+                wake_ui(raw);
+            });
+        }
+
+        fn spawn_history_plan_gc(&mut self, forget_undo_links: bool) {
+            let Some((generation, store)) = self.history_handle() else {
+                return;
+            };
+            let tx = self.history_tx.clone();
+            let raw = self.hwnd.0 as isize;
+            self.runtime.spawn_blocking(move || {
+                let result = (|| -> Result<Action, HistoryError> {
+                    let guard = lock_history(&store)?;
+                    let preview = guard.gc_preview_with(forget_undo_links)?;
+                    Ok(Action::HistoryGcPlanReady(Box::new(build_gc_plan_view(
+                        preview,
+                        forget_undo_links,
+                    ))))
+                })();
+                let action = result.unwrap_or_else(|err| Action::HistoryOperationFinished {
+                    level: ToastLevel::Error,
+                    message: format!("Could not clean history: {err}"),
+                });
+                let _ = tx.send(HistoryEvent::Action { generation, action });
+                wake_ui(raw);
+            });
+        }
+
+        fn spawn_history_gc(&mut self, forget_undo_links: bool) {
+            let Some((generation, store)) = self.history_handle() else {
+                return;
+            };
+            let tx = self.history_tx.clone();
+            let raw = self.hwnd.0 as isize;
+            let lang = self.lang;
+            self.runtime.spawn_blocking(move || {
+                let result = (|| -> Result<HistoryOverview, HistoryError> {
+                    let mut guard = lock_history(&store)?;
+                    let _report = guard.garbage_collect_with(forget_undo_links)?;
+                    overview_from_store(&guard, lang)
+                })();
+                match result {
+                    Ok(overview) => {
+                        let _ = tx.send(HistoryEvent::Action {
+                            generation,
+                            action: Action::HistoryOverviewLoaded(Box::new(overview)),
+                        });
+                        let _ = tx.send(HistoryEvent::Action {
+                            generation,
+                            action: Action::HistoryOperationFinished {
+                                level: ToastLevel::Success,
+                                message: "Old history cleaned".into(),
+                            },
+                        });
+                    }
+                    Err(err) => {
+                        let _ = tx.send(HistoryEvent::Action {
+                            generation,
+                            action: Action::HistoryOperationFinished {
+                                level: ToastLevel::Error,
+                                message: format!("Could not clean history: {err}"),
+                            },
+                        });
+                    }
+                }
+                wake_ui(raw);
+            });
+        }
+
+        fn spawn_history_retry_recovery(&mut self) {
+            let Some((generation, store)) = self.history_handle() else {
+                return;
+            };
+            let tx = self.history_tx.clone();
+            let raw = self.hwnd.0 as isize;
+            let lang = self.lang;
+            self.runtime.spawn_blocking(move || {
+                let result = (|| -> Result<(), HistoryError> {
+                    let mut guard = lock_history(&store)?;
+                    if let Some(view) = guard.retry_recovery()? {
+                        let _ = tx.send(HistoryEvent::Action {
+                            generation,
+                            action: Action::HistoryRecoveryViewLoaded(Box::new(
+                                build_recovery_view(&view),
+                            )),
+                        });
+                        let _ = tx.send(HistoryEvent::Action {
+                            generation,
+                            action: Action::HistoryOperationFinished {
+                                level: ToastLevel::Warning,
+                                message:
+                                    "Recovery still needs a decision — original backup was kept."
+                                        .into(),
+                            },
+                        });
+                    } else {
+                        let overview = build_history_overview_locked(&mut guard, lang)?;
+                        let _ = tx.send(HistoryEvent::Action {
+                            generation,
+                            action: Action::HistoryOverviewLoaded(Box::new(overview)),
+                        });
+                        let _ = tx.send(HistoryEvent::Action {
+                            generation,
+                            action: Action::HistoryOperationFinished {
+                                level: ToastLevel::Success,
+                                message: "Recovery resolved".into(),
+                            },
+                        });
+                        let _ = tx.send(HistoryEvent::Action {
+                            generation,
+                            action: Action::Refresh(PaneId::Left),
+                        });
+                        let _ = tx.send(HistoryEvent::Action {
+                            generation,
+                            action: Action::Refresh(PaneId::Right),
+                        });
+                    }
+                    Ok(())
+                })();
+                if let Err(err) = result {
+                    let _ = tx.send(HistoryEvent::Action {
+                        generation,
+                        action: Action::HistoryOperationFinished {
+                            level: ToastLevel::Error,
+                            message: format!("Recovery failed: {err}"),
+                        },
+                    });
+                }
+                wake_ui(raw);
+            });
+        }
+
+        fn spawn_history_accept_recovery(&mut self) {
+            let Some((generation, store)) = self.history_handle() else {
+                return;
+            };
+            let tx = self.history_tx.clone();
+            let raw = self.hwnd.0 as isize;
+            let lang = self.lang;
+            self.runtime.spawn_blocking(move || {
+                let result = (|| -> Result<(), HistoryError> {
+                    let mut guard = lock_history(&store)?;
+                    guard.accept_recovery_current()?;
+                    let overview = build_history_overview_locked(&mut guard, lang)?;
+                    let _ = tx.send(HistoryEvent::Action {
+                        generation,
+                        action: Action::HistoryOverviewLoaded(Box::new(overview)),
+                    });
+                    let _ = tx.send(HistoryEvent::Action {
+                        generation,
+                        action: Action::HistoryOperationFinished {
+                            level: ToastLevel::Success,
+                            message: "Recovery accepted — current files were saved".into(),
+                        },
+                    });
+                    let _ = tx.send(HistoryEvent::Action {
+                        generation,
+                        action: Action::Refresh(PaneId::Left),
+                    });
+                    let _ = tx.send(HistoryEvent::Action {
+                        generation,
+                        action: Action::Refresh(PaneId::Right),
+                    });
+                    Ok(())
+                })();
+                if let Err(err) = result {
+                    let _ = tx.send(HistoryEvent::Action {
+                        generation,
+                        action: Action::HistoryOperationFinished {
+                            level: ToastLevel::Error,
+                            message: format!("Recovery failed: {err}"),
+                        },
+                    });
+                }
+                wake_ui(raw);
+            });
+        }
+
+        fn spawn_history_export_recovery(&mut self) {
+            let Some((generation, store)) = self.history_handle() else {
+                return;
+            };
+            let tx = self.history_tx.clone();
+            let raw = self.hwnd.0 as isize;
+            self.runtime.spawn_blocking(move || {
+                let result = (|| -> Result<core_history::RecoveryExport, HistoryError> {
+                    let mut guard = lock_history(&store)?;
+                    let stamp = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|duration| duration.as_millis())
+                        .unwrap_or_default();
+                    let dest = guard
+                        .data_dir()
+                        .join("recovery-exports")
+                        .join(format!("recovery-{stamp}"));
+                    guard.export_recovery_bundle(&dest)
+                })();
+                let action = match result {
+                    Ok(export) => Action::HistoryOperationFinished {
+                        level: ToastLevel::Info,
+                        message: format!("Recovery copy saved: {}", export.destination),
+                    },
+                    Err(err) => Action::HistoryOperationFinished {
+                        level: ToastLevel::Error,
+                        message: format!("Recovery failed: {err}"),
+                    },
+                };
+                let _ = tx.send(HistoryEvent::Action { generation, action });
+                wake_ui(raw);
+            });
+        }
+
+        fn maybe_auto_checkpoint_history(&mut self) {
+            if self.state.history_open() {
+                return;
+            }
+            let Some(session) = &self.history_session else {
+                return;
+            };
+            let Some(tab) = self.state.pane(self.state.active_pane).active() else {
+                return;
+            };
+            if tab.path.is_virtual() || tab.path.is_archive() {
+                return;
+            }
+            let origin_path = PathBuf::from(tab.path.to_platform_display(true));
+            if origin_path != session.origin_path
+                || self.last_history_checkpoint.elapsed() < Duration::from_millis(800)
+            {
+                return;
+            }
+            self.last_history_checkpoint = Instant::now();
+            let store = Arc::clone(&session.store);
+            self.runtime.spawn_blocking(move || {
+                if let Ok(mut guard) = lock_history(&store) {
+                    if let Err(err) = guard.sync() {
+                        error!(error = %err, "Background history checkpoint failed");
+                    }
+                }
+            });
+        }
+
         fn drain_async_actions(&mut self) {
+            self.drain_history_events();
             let mut batch = Vec::new();
             while let Ok(action) = self.action_rx.try_recv() {
                 batch.push(action);
@@ -1903,6 +3599,13 @@ mod win_main {
                 let layout = compute_window_layout(w_dip, h_dip, &vm);
                 let active_pane = ctrl.state.active_pane;
 
+                if let Some(hit) = hit_test(&layout, &vm, x, y) {
+                    if ctrl.handle_history_hit(hit) {
+                        let _ = UpdateWindow(hwnd);
+                        return LRESULT(0);
+                    }
+                }
+
                 match hit_test(&layout, &vm, x, y) {
                     Some(HitTarget::PaletteHit { index }) => {
                         if let Some(pal) = &mut ctrl.state.command_palette {
@@ -2031,6 +3734,47 @@ mod win_main {
                     Some(HitTarget::CycleDensity) => {
                         ctrl.dispatch_action(Action::CycleDensity);
                     }
+                    Some(
+                        HitTarget::ToggleHistory
+                        | HitTarget::HistoryClose
+                        | HitTarget::HistoryCreatePoint
+                        | HitTarget::HistoryRequestGc
+                        | HitTarget::HistoryOpenGitActions
+                        | HitTarget::HistoryGitStageAll
+                        | HitTarget::HistoryGitUnstageAll
+                        | HitTarget::HistoryGraphZoomOut
+                        | HitTarget::HistoryGraphZoomIn
+                        | HitTarget::HistoryGraphFit
+                        | HitTarget::HistoryGraphFold
+                        | HitTarget::HistoryGraphLocateCurrent
+                        | HitTarget::HistoryTutorialOpen
+                        | HitTarget::HistoryTutorialAdvance
+                        | HitTarget::HistoryTutorialBack
+                        | HitTarget::HistoryTutorialReset
+                        | HitTarget::HistoryTutorialExit
+                        | HitTarget::HistoryModeTab { .. }
+                        | HitTarget::HistoryNote { .. }
+                        | HitTarget::HistoryPreviewRow { .. }
+                        | HitTarget::HistoryPreviewParent
+                        | HitTarget::HistoryCompareWithCurrent
+                        | HitTarget::HistoryReturnNow
+                        | HitTarget::HistoryRestore { .. }
+                        | HitTarget::HistoryTogglePin { .. }
+                        | HitTarget::HistoryUndo { .. }
+                        | HitTarget::HistoryMerge { .. }
+                        | HitTarget::HistoryCompareStep { .. }
+                        | HitTarget::HistoryCompareSwap
+                        | HitTarget::HistoryCancelDialog
+                        | HitTarget::HistoryConfirmRestore
+                        | HitTarget::HistorySaveAs
+                        | HitTarget::HistoryConfirmMerge { .. }
+                        | HitTarget::HistoryConfirmGc
+                        | HitTarget::HistoryToggleGcForgetLinks
+                        | HitTarget::HistoryConfirmDialogAlt
+                        | HitTarget::HistoryRecoveryRetry
+                        | HitTarget::HistoryRecoveryAccept
+                        | HitTarget::HistoryRecoveryExport,
+                    ) => {}
                     _ => {
                         ctrl.dispatch_action(Action::DismissContextMenu);
                     }
@@ -2049,11 +3793,29 @@ mod win_main {
                 if let Some(HitTarget::FileRow { pane, row }) = hit_test(&layout, &vm, x, y) {
                     ctrl.dispatch_action(Action::DoubleClickRow { pane, row });
                 }
+                if ctrl.state.history_open() {
+                    if let Some(HitTarget::HistoryPreviewRow { index }) =
+                        hit_test(&layout, &vm, x, y)
+                    {
+                        let folder = ctrl
+                            .state
+                            .history()
+                            .and_then(|ui| ui.preview_rows.get(index))
+                            .filter(|row| row.is_dir)
+                            .map(|row| row.path.clone());
+                        if let Some(folder) = folder {
+                            ctrl.dispatch_action(Action::HistoryOpenFolder(folder));
+                        }
+                    }
+                }
                 LRESULT(0)
             }
 
             // Middle-click opens folder or sidebar entry in a new tab (Muscle-Memory #5).
             WM_MBUTTONUP => {
+                if ctrl.state.history_open() {
+                    return LRESULT(0);
+                }
                 let (x_px, y_px) = mouse_coords(lparam);
                 let (x, y) = ctrl.dip_from_px(x_px, y_px);
                 let (w_dip, h_dip) = ctrl.current_viewport_dips();
@@ -2084,6 +3846,9 @@ mod win_main {
 
             // Right-click opens flattened context menu (`SHL-01`) with instant synchronous paint.
             WM_RBUTTONUP => {
+                if ctrl.state.history_open() {
+                    return LRESULT(0);
+                }
                 let (x_px, y_px) = mouse_coords(lparam);
                 let (x, y) = ctrl.dip_from_px(x_px, y_px);
                 let hit = {
@@ -2115,6 +3880,9 @@ mod win_main {
             }
 
             windows::Win32::UI::WindowsAndMessaging::WM_DROPFILES => {
+                if ctrl.state.history_open() {
+                    return LRESULT(0);
+                }
                 if let Some((point, paths)) = os_win::drop_files::receive(wparam) {
                     let (x, y) = ctrl.dip_from_px(point.x as f32, point.y as f32);
                     if let Some(pane) = ctrl.target_pane(x, y) {
@@ -2132,6 +3900,9 @@ mod win_main {
                 LRESULT(0)
             }
             WM_LBUTTONUP => {
+                if ctrl.state.history_open() {
+                    return LRESULT(0);
+                }
                 ctrl.external_drag.clear();
                 let (x, y) = mouse_coords(lparam);
                 let (x, y) = ctrl.dip_from_px(x, y);
@@ -2146,6 +3917,9 @@ mod win_main {
 
             // Mouse side buttons trigger strictly on button-up per AGENTS.md & Muscle-Memory #5.
             WM_XBUTTONUP => {
+                if ctrl.state.history_open() {
+                    return LRESULT(0);
+                }
                 let xbutton = ((wparam.0 >> 16) & 0xFFFF) as u16;
                 let pane = ctrl.state.active_pane;
                 if xbutton == XBUTTON1_ID {
@@ -2170,6 +3944,30 @@ mod win_main {
                 };
                 let _ = ScreenToClient(hwnd, &mut pt);
                 let (x, y) = ctrl.dip_from_px(pt.x as f32, pt.y as f32);
+                if ctrl.state.history_open() {
+                    let (w_dip, h_dip) = ctrl.current_viewport_dips();
+                    let vm = ctrl.state.view_model();
+                    let layout = compute_window_layout(w_dip, h_dip, &vm);
+                    if let Some((area, viewport_h, content_h)) = history_scroll_metrics(
+                        w_dip,
+                        h_dip,
+                        layout.toolbar.bounds.bottom,
+                        layout.status_bar.bounds.top,
+                        &vm,
+                        x,
+                        y,
+                    ) {
+                        let step = -(wheel_delta as f32 / 120.0) * 96.0;
+                        ctrl.dispatch_action(Action::HistoryScrollBy {
+                            area,
+                            delta_px: step,
+                            viewport_height_px: viewport_h,
+                            content_height_px: content_h,
+                        });
+                        let _ = UpdateWindow(hwnd);
+                    }
+                    return LRESULT(0);
+                }
                 let active_fallback = ctrl.state.active_pane;
                 let (pane, step, viewport_h, content_h) = {
                     let (vm, layout) = ctrl.ensure_cached_view();
@@ -2211,6 +4009,30 @@ mod win_main {
                 let alt_key = key_down(VK_MENU.0);
                 let pane = ctrl.state.active_pane;
 
+                // F1 enters the virtual practice flow directly, without opening a real folder's history.
+                if vk == VK_F1.0
+                    && !ctrl_key
+                    && !shift_key
+                    && !alt_key
+                    && !ctrl.state.confirming_delete()
+                {
+                    if lparam.0 & (1 << 30) == 0 {
+                        ctrl.dispatch_action(Action::HistoryTutorialStart);
+                    }
+                    return LRESULT(0);
+                }
+                if ctrl.state.history().is_some_and(|ui| ui.tutorial.is_some()) {
+                    if lparam.0 & (1 << 30) == 0 {
+                        if vk == VK_ESCAPE.0 {
+                            ctrl.dispatch_action(Action::HistoryTutorialExit);
+                        } else if vk == VK_RETURN.0 || vk == VK_RIGHT.0 {
+                            ctrl.dispatch_action(Action::HistoryTutorialAdvance);
+                        } else if vk == VK_LEFT.0 {
+                            ctrl.dispatch_action(Action::HistoryTutorialBack);
+                        }
+                    }
+                    return LRESULT(0);
+                }
                 if ctrl_key
                     && shift_key
                     && (vk == u16::from(b'P') || vk == u16::from(b'K'))
@@ -2225,6 +4047,70 @@ mod win_main {
                                 ctl.pause(job.paused)
                             }
                             let _ = InvalidateRect(hwnd, None, false);
+                        }
+                    }
+                    return LRESULT(0);
+                }
+                if ctrl_key && shift_key && vk == u16::from(b'H') && lparam.0 & (1 << 30) == 0 {
+                    if ctrl.state.history_open() {
+                        ctrl.dispatch_action(Action::CloseHistory);
+                    } else {
+                        ctrl.dispatch_action(Action::OpenHistory);
+                    }
+                    return LRESULT(0);
+                }
+                if ctrl.state.history_open() {
+                    if vk == VK_ESCAPE.0 && lparam.0 & (1 << 30) == 0 {
+                        let cancel_dialog = ctrl.state.history().is_some_and(|ui| {
+                            ui.has_blocking_dialog()
+                                || matches!(
+                                    ui.busy,
+                                    Some(
+                                        HistoryBusy::PlanningRestore
+                                            | HistoryBusy::PlanningMerge
+                                            | HistoryBusy::PlanningGc
+                                    )
+                                )
+                        });
+                        if cancel_dialog {
+                            ctrl.dispatch_action(Action::HistoryCancelDialog);
+                        } else {
+                            ctrl.dispatch_action(Action::CloseHistory);
+                        }
+                    }
+                    if ctrl.state.history().is_some_and(|ui| {
+                        ui.mode == core_state::HistoryMode::Branches
+                            && ui.tutorial.is_none()
+                            && !ui.has_blocking_dialog()
+                            && ui.busy.is_none()
+                    }) {
+                        let action = if shift_key && vk == VK_LEFT.0 {
+                            Some(Action::HistoryGraphPan { dx: 72.0, dy: 0.0 })
+                        } else if shift_key && vk == VK_RIGHT.0 {
+                            Some(Action::HistoryGraphPan { dx: -72.0, dy: 0.0 })
+                        } else if vk == VK_LEFT.0 {
+                            Some(Action::HistoryGraphSelectNeighbor { delta: -1 })
+                        } else if vk == VK_RIGHT.0 {
+                            Some(Action::HistoryGraphSelectNeighbor { delta: 1 })
+                        } else if vk == VK_UP.0 {
+                            Some(Action::HistoryGraphPan { dx: 0.0, dy: 64.0 })
+                        } else if vk == VK_DOWN.0 {
+                            Some(Action::HistoryGraphPan { dx: 0.0, dy: -64.0 })
+                        } else if vk == u16::from(b'=') || vk == 0xBB || vk == u16::from(b'+') {
+                            Some(Action::HistoryGraphZoom { delta: 0.15 })
+                        } else if vk == u16::from(b'-') || vk == 0xBD {
+                            Some(Action::HistoryGraphZoom { delta: -0.15 })
+                        } else if vk == u16::from(b'0') || vk == VK_HOME.0 {
+                            Some(Action::HistoryGraphFit)
+                        } else if vk == u16::from(b'F') {
+                            Some(Action::HistoryGraphToggleFold)
+                        } else if vk == u16::from(b'C') {
+                            Some(Action::HistoryGraphLocateCurrent)
+                        } else {
+                            None
+                        };
+                        if let Some(action) = action {
+                            ctrl.dispatch_action(action);
                         }
                     }
                     return LRESULT(0);
@@ -2525,6 +4411,9 @@ mod win_main {
             }
 
             WM_CHAR => {
+                if ctrl.state.history_open() {
+                    return LRESULT(0);
+                }
                 if let Some(ch) = char::from_u32(wparam.0 as u32) {
                     if !ch.is_control() {
                         if ctrl.state.inline_rename.is_some() {

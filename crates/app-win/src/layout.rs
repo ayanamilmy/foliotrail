@@ -2,9 +2,12 @@
 
 use core_model::{SortKey, VfsPath};
 use core_state::{
-    ContextMenuCommand, PaneId, PaneViewModel, SidebarSection, TabId, ViewMode, ViewModel,
+    ContextMenuCommand, HistoryCompareSide, HistoryMergeChoice, HistoryMode, PaneId, PaneViewModel,
+    SidebarSection, TabId, ViewMode, ViewModel,
 };
 use ui_tokens::{ChromeMetrics, Spacing};
+
+use crate::history_layout::history_hit_test;
 
 pub const TAB_CHIP_WIDTH: f32 = 168.0;
 pub const TAB_CLOSE_SIZE: f32 = 18.0;
@@ -80,6 +83,7 @@ pub struct ToolbarLayout {
     pub breadcrumb_area: RectF,
     pub search_box: RectF,
     pub search_clear: RectF,
+    pub btn_history: RectF,
     pub btn_view_mode: RectF,
     pub btn_split: RectF,
     pub btn_preview: RectF,
@@ -132,33 +136,117 @@ pub enum HitTarget {
     WinMaximize,
     WinClose,
     TitlebarDrag,
-    TabChip { pane: PaneId, tab_id: TabId },
-    TabClose { pane: PaneId, tab_id: TabId },
-    NewTabButton { pane: PaneId },
+    TabChip {
+        pane: PaneId,
+        tab_id: TabId,
+    },
+    TabClose {
+        pane: PaneId,
+        tab_id: TabId,
+    },
+    NewTabButton {
+        pane: PaneId,
+    },
     ToggleSidebar,
     NavBack,
     NavForward,
     NavUp,
     NavRefreshOrStop,
-    Breadcrumb { index: usize },
+    Breadcrumb {
+        index: usize,
+    },
     AddressBarEmpty,
     SearchBox,
     SearchClear,
     ToggleViewMode,
+    ToggleHistory,
     ToggleSplitPane,
     TogglePreviewPane,
     ToggleLanguage,
     ToggleTheme,
-    SidebarItem { index: usize },
+    SidebarItem {
+        index: usize,
+    },
     SidebarSplitter,
-    SortHeader { pane: PaneId, key: SortKey },
-    FileRow { pane: PaneId, row: usize },
-    ScrollbarTrack { pane: PaneId },
-    PaneEmpty { pane: PaneId },
+    SortHeader {
+        pane: PaneId,
+        key: SortKey,
+    },
+    FileRow {
+        pane: PaneId,
+        row: usize,
+    },
+    ScrollbarTrack {
+        pane: PaneId,
+    },
+    PaneEmpty {
+        pane: PaneId,
+    },
     TransferPill,
     CycleDensity,
-    ContextMenuItem { command: ContextMenuCommand },
-    PaletteHit { index: usize },
+    ContextMenuItem {
+        command: ContextMenuCommand,
+    },
+    PaletteHit {
+        index: usize,
+    },
+    HistoryClose,
+    HistoryCreatePoint,
+    HistoryRequestGc,
+    HistoryModeTab {
+        mode: HistoryMode,
+    },
+    HistoryNote {
+        snapshot_id: u64,
+    },
+    HistoryPreviewRow {
+        index: usize,
+    },
+    HistoryPreviewParent,
+    HistoryCompareWithCurrent,
+    HistoryReturnNow,
+    HistoryOpenGitActions,
+    HistoryGitStageAll,
+    HistoryGitUnstageAll,
+    HistoryGraphZoomOut,
+    HistoryGraphZoomIn,
+    HistoryGraphFit,
+    HistoryGraphFold,
+    HistoryGraphLocateCurrent,
+    HistoryTutorialOpen,
+    HistoryTutorialAdvance,
+    HistoryTutorialBack,
+    HistoryTutorialReset,
+    HistoryTutorialExit,
+    HistoryRestore {
+        target: u64,
+    },
+    HistoryTogglePin {
+        snapshot_id: u64,
+    },
+    HistoryUndo {
+        target: u64,
+    },
+    HistoryMerge {
+        other: u64,
+    },
+    HistoryCompareStep {
+        side: HistoryCompareSide,
+        delta: i32,
+    },
+    HistoryCompareSwap,
+    HistoryCancelDialog,
+    HistoryConfirmRestore,
+    HistorySaveAs,
+    HistoryConfirmMerge {
+        policy: HistoryMergeChoice,
+    },
+    HistoryConfirmGc,
+    HistoryToggleGcForgetLinks,
+    HistoryConfirmDialogAlt,
+    HistoryRecoveryRetry,
+    HistoryRecoveryAccept,
+    HistoryRecoveryExport,
 }
 
 pub fn compute_window_layout(width: f32, height: f32, vm: &ViewModel) -> WindowLayout {
@@ -217,6 +305,8 @@ pub fn compute_window_layout(width: f32, height: f32, vm: &ViewModel) -> WindowL
     let btn_split = RectF::new(rx - TOOLBAR_BTN_SIZE, cy_top, rx, cy_bottom);
     rx -= TOOLBAR_BTN_SIZE + TOOLBAR_BTN_GAP;
     let btn_view_mode = RectF::new(rx - TOOLBAR_BTN_SIZE, cy_top, rx, cy_bottom);
+    rx -= TOOLBAR_BTN_SIZE + TOOLBAR_BTN_GAP;
+    let btn_history = RectF::new(rx - TOOLBAR_BTN_SIZE, cy_top, rx, cy_bottom);
     rx -= TOOLBAR_BTN_SIZE + Spacing::S8;
 
     let search_w = if w >= 1000.0 { 232.0 } else { 172.0 };
@@ -251,6 +341,7 @@ pub fn compute_window_layout(width: f32, height: f32, vm: &ViewModel) -> WindowL
         breadcrumb_area,
         search_box,
         search_clear,
+        btn_history,
         btn_view_mode,
         btn_split,
         btn_preview,
@@ -843,6 +934,9 @@ pub fn hit_test(layout: &WindowLayout, vm: &ViewModel, x: f32, y: f32) -> Option
         if tb.btn_view_mode.contains(x, y) {
             return Some(HitTarget::ToggleViewMode);
         }
+        if tb.btn_history.contains(x, y) {
+            return Some(HitTarget::ToggleHistory);
+        }
         if tb.btn_split.contains(x, y) {
             return Some(HitTarget::ToggleSplitPane);
         }
@@ -873,6 +967,12 @@ pub fn hit_test(layout: &WindowLayout, vm: &ViewModel, x: f32, y: f32) -> Option
             return Some(HitTarget::AddressBarEmpty);
         }
         return None;
+    }
+
+    // 2b. The File History sheet is modal over the file body while the titlebar and toolbar
+    // stay available. Dialog clicks are resolved inside the history layout.
+    if vm.history.is_some() {
+        return history_hit_test(layout, vm, x, y);
     }
 
     // 3. Status Bar

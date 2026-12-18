@@ -31,6 +31,7 @@ mod gallery {
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
+    use app_win::i18n::UiLang;
     use app_win::layout::HitTarget;
     use app_win::paint::{PaintError, ScenePainter};
     use core_model::{
@@ -38,8 +39,12 @@ mod gallery {
         SnapshotEntryInput, VfsPath,
     };
     use core_state::{
-        Action, AppState, LoadToken, PaletteHit, PaneId, PreviewSnippet, SidebarEntry, SidebarIcon,
-        SidebarSection, TabId, ToastLevel, TransferJobSummary, ViewMode, ViewModel,
+        Action, AppState, HistoryBranchKind, HistoryBranchView, HistoryChangeCounts,
+        HistoryDiffKind, HistoryDiffRow, HistoryFileRow, HistoryGcPlanView, HistoryGitCommitView,
+        HistoryGitSummary, HistoryMode, HistoryNoteKind, HistoryNoteView, HistoryOverview,
+        HistoryRecoveryView, HistoryRestorePlanView, HistoryStorageView, LoadToken, PaletteHit,
+        PaneId, PreviewSnippet, SidebarEntry, SidebarIcon, SidebarSection, TabId, ToastLevel,
+        TransferJobSummary, ViewMode, ViewModel,
     };
     use tracing::info;
     use ui_tokens::{RowDensity, ThemeMode};
@@ -193,7 +198,109 @@ mod gallery {
             &out_dir.join("06_command_palette_folder_sizes.png"),
         )?;
 
-        info!(dir = %out_dir.display(), count = 6, "Generated all ui-gallery PNG snapshots");
+        // 7-10. File history uses only the public ViewModel projection, exactly like app-win.
+        env.painter.set_lang(UiLang::Zh);
+        let vm_history = build_history_timeline_scenario(ThemeMode::Dark);
+        env.render_png(
+            &vm_history,
+            Some(HitTarget::HistoryNote { snapshot_id: 4 }),
+            1380.0,
+            840.0,
+            96.0,
+            &out_dir.join("07_history_timeline_dark.png"),
+        )?;
+
+        let vm_branches = build_history_branches_scenario();
+        env.render_png(
+            &vm_branches,
+            None,
+            1380.0,
+            840.0,
+            96.0,
+            &out_dir.join("08_history_branches_preview.png"),
+        )?;
+
+        let vm_compare = build_history_compare_scenario();
+        env.render_png(
+            &vm_compare,
+            Some(HitTarget::HistoryCompareStep {
+                side: core_state::HistoryCompareSide::From,
+                delta: -1,
+            }),
+            1380.0,
+            840.0,
+            96.0,
+            &out_dir.join("09_history_compare.png"),
+        )?;
+
+        let vm_restore = build_history_restore_impact_scenario();
+        env.render_png(
+            &vm_restore,
+            Some(HitTarget::HistoryConfirmRestore),
+            1380.0,
+            840.0,
+            96.0,
+            &out_dir.join("10_history_restore_impact.png"),
+        )?;
+
+        let vm_history_light = build_history_timeline_scenario(ThemeMode::Light);
+        env.render_png(
+            &vm_history_light,
+            None,
+            1380.0,
+            840.0,
+            144.0,
+            &out_dir.join("11_history_timeline_light_150.png"),
+        )?;
+
+        let vm_recovery = build_history_recovery_scenario();
+        env.render_png(
+            &vm_recovery,
+            Some(HitTarget::HistoryRecoveryExport),
+            1380.0,
+            840.0,
+            96.0,
+            &out_dir.join("12_history_recovery_decision.png"),
+        )?;
+        let vm_gc_forget = build_history_gc_forget_scenario();
+        env.render_png(
+            &vm_gc_forget,
+            Some(HitTarget::HistoryToggleGcForgetLinks),
+            1380.0,
+            840.0,
+            96.0,
+            &out_dir.join("13_history_gc_forget_links.png"),
+        )?;
+        let vm_git_readonly = build_history_git_readonly_scenario();
+        env.render_png(
+            &vm_git_readonly,
+            None,
+            1380.0,
+            840.0,
+            96.0,
+            &out_dir.join("14_history_git_readonly.png"),
+        )?;
+        let vm_tutorial = build_history_tutorial_scenario();
+        env.render_png(
+            &vm_tutorial,
+            Some(HitTarget::HistoryTutorialAdvance),
+            1380.0,
+            840.0,
+            96.0,
+            &out_dir.join("15_history_tutorial.png"),
+        )?;
+        let vm_dag_controls = build_history_graph_controls_scenario();
+        env.render_png(
+            &vm_dag_controls,
+            Some(HitTarget::HistoryGraphZoomIn),
+            1380.0,
+            840.0,
+            96.0,
+            &out_dir.join("16_history_graph_controls.png"),
+        )?;
+        env.painter.set_lang(UiLang::En);
+
+        info!(dir = %out_dir.display(), count = 16, "Generated all ui-gallery PNG snapshots");
         Ok(())
     }
 
@@ -733,6 +840,517 @@ mod gallery {
             ],
         });
         let _ = state.dispatch(Action::MovePaletteSelection(0));
+        state.view_model()
+    }
+
+    // Gallery fixture builder: explicit fields keep each synthetic saved record easy to compare
+    // against the real HistoryNoteView projection without hidden defaults.
+    #[allow(clippy::too_many_arguments)]
+    fn hist_note(
+        id: u64,
+        parents: &[u64],
+        title: &str,
+        subtitle: &str,
+        time_label: &str,
+        created_ms: i64,
+        kind: HistoryNoteKind,
+        is_current: bool,
+        counts: HistoryChangeCounts,
+    ) -> HistoryNoteView {
+        HistoryNoteView {
+            id,
+            parents: parents.to_vec(),
+            title: title.to_owned(),
+            subtitle: subtitle.to_owned(),
+            time_label: time_label.to_owned(),
+            created_ms,
+            kind,
+            is_current,
+            pinned: false,
+            restored_from: None,
+            auto_point: None,
+            merged_from: None,
+            counts,
+        }
+    }
+
+    fn hist_counts(added: u32, removed: u32, modified: u32, renamed: u32) -> HistoryChangeCounts {
+        HistoryChangeCounts {
+            added,
+            removed,
+            modified,
+            renamed,
+            bytes_added: 86_400_000,
+            bytes_removed: 12_000_000,
+        }
+    }
+
+    fn sample_history_overview() -> HistoryOverview {
+        HistoryOverview {
+            root_label: "D:/整理照片".to_owned(),
+            current_branch: 1,
+            notes: vec![
+                hist_note(
+                    1,
+                    &[],
+                    "初始状态",
+                    "开始记录这个文件夹",
+                    "昨天 12:00",
+                    1_000,
+                    HistoryNoteKind::Initial,
+                    false,
+                    HistoryChangeCounts::default(),
+                ),
+                hist_note(
+                    2,
+                    &[1],
+                    "导入照片",
+                    "新增 328 · 手机与相机",
+                    "昨天 20:00",
+                    2_000,
+                    HistoryNoteKind::Change,
+                    false,
+                    hist_counts(328, 0, 0, 0),
+                ),
+                hist_note(
+                    3,
+                    &[2],
+                    "整理照片前",
+                    "你手动收藏的还原点，随时可以回来",
+                    "今天 14:00",
+                    3_000,
+                    HistoryNoteKind::RestorePoint,
+                    false,
+                    HistoryChangeCounts::default(),
+                ),
+                hist_note(
+                    6,
+                    &[3],
+                    "另一种整理方案",
+                    "按拍摄地点分类 · 移动或重命名 96",
+                    "今天 15:50",
+                    3_500,
+                    HistoryNoteKind::Change,
+                    false,
+                    hist_counts(0, 0, 0, 96),
+                ),
+                hist_note(
+                    4,
+                    &[3],
+                    "批量重命名",
+                    "移动或重命名 350 · 添加拍摄日期",
+                    "今天 15:20",
+                    4_000,
+                    HistoryNoteKind::Change,
+                    false,
+                    hist_counts(0, 0, 0, 350),
+                ),
+                hist_note(
+                    5,
+                    &[4],
+                    "移动了 128 个文件",
+                    "移动或重命名 128 · 修改 12",
+                    "今天 16:30",
+                    5_000,
+                    HistoryNoteKind::Change,
+                    true,
+                    hist_counts(0, 0, 12, 128),
+                ),
+            ],
+            branches: vec![
+                HistoryBranchView {
+                    id: 1,
+                    name: String::new(),
+                    kind: HistoryBranchKind::Main,
+                    tip: 5,
+                    created_ms: 1_000,
+                },
+                HistoryBranchView {
+                    id: 2,
+                    name: String::new(),
+                    kind: HistoryBranchKind::Alternative,
+                    tip: 6,
+                    created_ms: 3_500,
+                },
+            ],
+            storage: HistoryStorageView {
+                total_disk_bytes: 8_400_000,
+                content_bytes: 6_180_000,
+                metadata_bytes: 2_220_000,
+                logical_bytes: 24_000_000,
+                saved_bytes: 15_600_000,
+                snapshot_count: 6,
+                blob_count: 418,
+            },
+        }
+    }
+
+    fn sample_history_preview_rows(snapshot_id: u64) -> Vec<HistoryFileRow> {
+        let ts = 1_797_484_800_000i64;
+        let alt = snapshot_id == 6;
+        let rows: Vec<(&str, &str, bool, u64, i64)> = if alt {
+            vec![
+                ("海边", "海边", true, 0, ts),
+                ("杭州", "杭州", true, 0, ts),
+                ("成都", "成都", true, 0, ts),
+                ("待整理", "待整理", true, 0, ts),
+                ("西湖_01.jpg", "西湖_01.jpg", false, 5_420_000, ts - 100_000),
+                ("西湖_02.jpg", "西湖_02.jpg", false, 5_120_000, ts - 120_000),
+                (
+                    "宽窄巷子.jpg",
+                    "宽窄巷子.jpg",
+                    false,
+                    4_880_000,
+                    ts - 140_000,
+                ),
+                (
+                    "海边日落.jpg",
+                    "海边日落.jpg",
+                    false,
+                    6_420_000,
+                    ts - 160_000,
+                ),
+                ("旅行清单.md", "旅行清单.md", false, 2_184, ts - 180_000),
+            ]
+        } else {
+            vec![
+                ("2025-旅行", "2025-旅行", true, 0, ts),
+                ("家庭", "家庭", true, 0, ts),
+                ("工作", "工作", true, 0, ts),
+                (
+                    "IMG_2841_日落.jpg",
+                    "IMG_2841_日落.jpg",
+                    false,
+                    6_420_000,
+                    ts - 100_000,
+                ),
+                (
+                    "IMG_2842_海边.jpg",
+                    "IMG_2842_海边.jpg",
+                    false,
+                    5_180_000,
+                    ts - 120_000,
+                ),
+                (
+                    "IMG_2901.jpg",
+                    "IMG_2901.jpg",
+                    false,
+                    4_820_000,
+                    ts - 140_000,
+                ),
+                ("旅行清单.md", "旅行清单.md", false, 2_184, ts - 160_000),
+                ("预算.xlsx", "预算.xlsx", false, 18_432, ts - 180_000),
+                (
+                    "video_001.mp4",
+                    "video_001.mp4",
+                    false,
+                    148_920_320,
+                    ts - 200_000,
+                ),
+                (
+                    "合同扫描.pdf",
+                    "合同扫描.pdf",
+                    false,
+                    4_820_192,
+                    ts - 220_000,
+                ),
+            ]
+        };
+        rows.into_iter()
+            .map(|(name, path, is_dir, size, modified_ms)| HistoryFileRow {
+                name: name.to_owned(),
+                path: path.to_owned(),
+                is_dir,
+                size,
+                modified_ms,
+            })
+            .collect()
+    }
+
+    fn sample_compare_rows() -> Vec<HistoryDiffRow> {
+        vec![
+            HistoryDiffRow {
+                kind: Some(HistoryDiffKind::Renamed),
+                path: "按拍摄地点/海边/日落.jpg".into(),
+                from_path: Some("未整理/IMG_2841.jpg".into()),
+                size_before: Some(6_420_000),
+                size_after: Some(6_420_000),
+                is_dir: false,
+            },
+            HistoryDiffRow {
+                kind: Some(HistoryDiffKind::Renamed),
+                path: "按拍摄地点/成都/街头.jpg".into(),
+                from_path: Some("未整理/IMG_2901.jpg".into()),
+                size_before: Some(4_820_000),
+                size_after: Some(4_820_000),
+                is_dir: false,
+            },
+            HistoryDiffRow {
+                kind: Some(HistoryDiffKind::Renamed),
+                path: "按拍摄地点/杭州/西湖.jpg".into(),
+                from_path: Some("未整理/IMG_3012.jpg".into()),
+                size_before: Some(5_420_000),
+                size_after: Some(5_420_000),
+                is_dir: false,
+            },
+            HistoryDiffRow {
+                kind: Some(HistoryDiffKind::Modified),
+                path: "旅行清单.md".into(),
+                from_path: None,
+                size_before: Some(2_184),
+                size_after: Some(2_408),
+                is_dir: false,
+            },
+            HistoryDiffRow {
+                kind: Some(HistoryDiffKind::Modified),
+                path: "预算.xlsx".into(),
+                from_path: None,
+                size_before: Some(18_432),
+                size_after: Some(19_016),
+                is_dir: false,
+            },
+            HistoryDiffRow {
+                kind: Some(HistoryDiffKind::Added),
+                path: "按拍摄地点/杭州/西湖_02.jpg".into(),
+                from_path: None,
+                size_before: None,
+                size_after: Some(5_120_000),
+                is_dir: false,
+            },
+            HistoryDiffRow {
+                kind: Some(HistoryDiffKind::Added),
+                path: "按拍摄地点/上海/夜景.jpg".into(),
+                from_path: None,
+                size_before: None,
+                size_after: Some(5_680_000),
+                is_dir: false,
+            },
+            HistoryDiffRow {
+                kind: Some(HistoryDiffKind::Added),
+                path: "按拍摄地点/索引.txt".into(),
+                from_path: None,
+                size_before: None,
+                size_after: Some(1_024),
+                is_dir: false,
+            },
+            HistoryDiffRow {
+                kind: Some(HistoryDiffKind::Removed),
+                path: "重复/IMG_2841 副本.jpg".into(),
+                from_path: None,
+                size_before: Some(6_420_000),
+                size_after: None,
+                is_dir: false,
+            },
+            HistoryDiffRow {
+                kind: Some(HistoryDiffKind::Removed),
+                path: "缓存/缩略图.db".into(),
+                from_path: None,
+                size_before: Some(2_400_000),
+                size_after: None,
+                is_dir: false,
+            },
+        ]
+    }
+
+    fn counts_from_rows(rows: &[HistoryDiffRow]) -> HistoryChangeCounts {
+        let mut counts = HistoryChangeCounts::default();
+        for row in rows {
+            match row.kind {
+                Some(HistoryDiffKind::Added) => counts.added += 1,
+                Some(HistoryDiffKind::Removed) => counts.removed += 1,
+                Some(HistoryDiffKind::Modified) => counts.modified += 1,
+                Some(HistoryDiffKind::Renamed) => counts.renamed += 1,
+                None => {}
+            }
+        }
+        counts
+    }
+
+    fn settle_history_preview(state: &mut AppState) {
+        let Some((snapshot_id, token)) = state
+            .history()
+            .and_then(|ui| ui.selected_note.map(|id| (id, ui.preview_token)))
+        else {
+            return;
+        };
+        let _ = state.dispatch(Action::HistoryPreviewLoaded {
+            snapshot_id,
+            folder: String::new(),
+            token,
+            rows: sample_history_preview_rows(snapshot_id),
+            total_files: 128,
+            total_bytes: 1_860_000_000,
+        });
+    }
+
+    fn base_history_state(theme: ThemeMode) -> AppState {
+        let (mut state, _) = AppState::new(
+            VfsPath::from_raw("D:/整理照片"),
+            VfsPath::volumes_root(),
+            None,
+        );
+        let _ = state.dispatch(Action::SetTheme(theme));
+        let _ = state.dispatch(Action::SetSidebarEntries(sample_sidebar()));
+        let _ = state.dispatch(Action::SnapshotLoaded {
+            pane: PaneId::Left,
+            tab_id: TabId(1),
+            token: LoadToken(1),
+            snapshot: rich_snapshot("D:/整理照片"),
+            volume_free_bytes: Some(184_200_000_000),
+            volume_total_bytes: Some(500_000_000_000),
+        });
+        let _ = state.dispatch(Action::OpenHistory);
+        let _ = state.dispatch(Action::HistoryOverviewLoaded(Box::new(
+            sample_history_overview(),
+        )));
+        settle_history_preview(&mut state);
+        state
+    }
+
+    fn build_history_timeline_scenario(theme: ThemeMode) -> ViewModel {
+        let mut state = base_history_state(theme);
+        settle_history_preview(&mut state);
+        state.view_model()
+    }
+
+    fn build_history_branches_scenario() -> ViewModel {
+        let mut state = base_history_state(ThemeMode::Dark);
+        let _ = state.dispatch(Action::SetHistoryMode(HistoryMode::Branches));
+        let _ = state.dispatch(Action::HistorySelectNote(6));
+        settle_history_preview(&mut state);
+        state.view_model()
+    }
+
+    fn build_history_compare_scenario() -> ViewModel {
+        let mut state = base_history_state(ThemeMode::Dark);
+        let _ = state.dispatch(Action::SetHistoryMode(HistoryMode::Compare));
+        let _ = state.dispatch(Action::HistoryCompareStep {
+            side: core_state::HistoryCompareSide::From,
+            delta: -2,
+        });
+        let rows = sample_compare_rows();
+        let counts = counts_from_rows(&rows);
+        let Some(token) = state.history().map(|ui| ui.compare_token) else {
+            return state.view_model();
+        };
+        let _ = state.dispatch(Action::HistoryCompareLoaded {
+            token,
+            from: 3,
+            to: 5,
+            rows,
+            counts,
+        });
+        state.view_model()
+    }
+
+    fn build_history_restore_impact_scenario() -> ViewModel {
+        let mut state = base_history_state(ThemeMode::Dark);
+        let _ = state.dispatch(Action::HistorySelectNote(3));
+        settle_history_preview(&mut state);
+        let _ = state.dispatch(Action::HistoryRequestRestore { target: 3 });
+        let rows = sample_compare_rows();
+        let _ = state.dispatch(Action::HistoryRestorePlanReady(Box::new(
+            HistoryRestorePlanView {
+                plan_token: "gallery-preview".into(),
+                selected_paths: Vec::new(),
+                target: 3,
+                target_title: "整理照片前".into(),
+                target_time: "今天 14:00".into(),
+                target_kind: HistoryNoteKind::RestorePoint,
+                target_is_auto_point: false,
+                rows,
+                counts: HistoryChangeCounts {
+                    added: 12,
+                    removed: 8,
+                    modified: 5,
+                    renamed: 128,
+                    bytes_added: 86_400_000,
+                    bytes_removed: 12_000_000,
+                },
+                unchanged: 2_740,
+                target_file_count: 3_286,
+                target_bytes: 6_840_000_000,
+                required_bytes: 86_400_000,
+                available_bytes: Some(184_200_000_000),
+                unknown_paths: Vec::new(),
+                backup_dir: "D:/AppData/FolioTrail/recovery/gallery/backup".into(),
+            },
+        )));
+        state.view_model()
+    }
+
+    fn build_history_recovery_scenario() -> ViewModel {
+        let mut state = base_history_state(ThemeMode::Dark);
+        let rows = sample_compare_rows().into_iter().take(4).collect();
+        let _ = state.dispatch(Action::HistoryRecoveryViewLoaded(Box::new(
+            HistoryRecoveryView {
+                transaction_id: "4db3f5ea-restore".into(),
+                kind: "restore".into(),
+                phase: "recovery_required".into(),
+                baseline_snapshot: 5,
+                backup_dir: "…\\FolioTrail\\history\\8b54…\\recovery\\4db3f5ea\\backup".into(),
+                changes: rows,
+                retained: vec![
+                    "ambiguous  ·  a.txt".into(),
+                    "backed_up  ·  旧版预算.xlsx".into(),
+                ],
+                ambiguous: vec![
+                    "a.txt contains data written after the crash; kept it and its original backup"
+                        .into(),
+                ],
+                errors: Vec::new(),
+            },
+        )));
+        state.view_model()
+    }
+
+    fn build_history_gc_forget_scenario() -> ViewModel {
+        let mut state = base_history_state(ThemeMode::Dark);
+        let _ = state.dispatch(Action::HistoryRequestGc);
+        let _ = state.dispatch(Action::HistoryGcPlanReady(Box::new(HistoryGcPlanView {
+            reclaimable_bytes: 12_845_056,
+            snapshots: 4,
+            trees: 3,
+            blobs: 5,
+            cleared_undo_links: 2,
+            forget_undo_links: true,
+        })));
+        state.view_model()
+    }
+
+    fn build_history_git_readonly_scenario() -> ViewModel {
+        let mut state = base_history_state(ThemeMode::Dark);
+        let _ = state.dispatch(Action::HistoryGitProbeFinished {
+            summary: Some(Box::new(HistoryGitSummary {
+                branch: Some("main".into()),
+                head_short: "9f2c1ab4".into(),
+                staged: 2,
+                unstaged: 1,
+                untracked: 1,
+                conflicted: 0,
+                recent: vec![HistoryGitCommitView {
+                    id_short: "9f2c1ab4".into(),
+                    summary: "整理夏日旅行照片".into(),
+                }],
+            })),
+            error: None,
+        });
+        state.view_model()
+    }
+
+    fn build_history_tutorial_scenario() -> ViewModel {
+        let mut state = base_history_state(ThemeMode::Dark);
+        let _ = state.dispatch(Action::HistoryTutorialStart);
+        let _ = state.dispatch(Action::HistoryTutorialAdvance);
+        state.view_model()
+    }
+
+    fn build_history_graph_controls_scenario() -> ViewModel {
+        let mut state = base_history_state(ThemeMode::Dark);
+        let _ = state.dispatch(Action::SetHistoryMode(HistoryMode::Branches));
+        let _ = state.dispatch(Action::HistoryGraphZoom { delta: 0.15 });
+        let _ = state.dispatch(Action::HistorySelectNote(6));
+        settle_history_preview(&mut state);
         state.view_model()
     }
 }

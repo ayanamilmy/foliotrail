@@ -63,7 +63,8 @@ pub use everything::{is_everything_running, query_everything_cli};
 #[cfg(windows)]
 pub use fs::{
     compare_names_natural, enumerate_directory_sync, enumerate_drives_detailed_sync,
-    enumerate_volumes_sync, launch_terminal_in_dir, query_file_id_sync, query_volume_space_sync,
+    enumerate_volumes_sync, launch_terminal_in_dir, query_file_id_sync,
+    query_path_file_identity_sync, query_path_free_space_sync, query_volume_space_sync,
     rename_path_sync, shell_open_path, DriveInfo,
 };
 #[cfg(windows)]

@@ -8,19 +8,52 @@
 
 [English](README.md) · [下载测试版](https://github.com/ayanamilmy/foliotrail/releases) · [Acceptance](ACCEPTANCE.md)
 
-<img src="docs/assets/FolioTrail-zh.gif" alt="FolioTrail Windows 实录，展示即时筛选、图片预览和右栏 ZIP 浏览" width="100%" />
+**删掉 700 个文件，覆盖剩下 300 个。全部恢复，再撤销这次恢复。**
+
+[![删掉 700 个文件，覆盖剩下 300 个。全部恢复，再撤销这次恢复。](docs/assets/FolioTrail-Cover-CN.png)](https://raw.githubusercontent.com/ayanamilmy/foliotrail/v2-rust/docs/assets/FolioTrail-CN.mp4)
+
+[播放 30 秒演示](https://raw.githubusercontent.com/ayanamilmy/foliotrail/v2-rust/docs/assets/FolioTrail-CN.mp4) · [原速实录](https://raw.githubusercontent.com/ayanamilmy/foliotrail/v2-rust/docs/assets/FolioTrail-RealTime.mp4)
 
 </div>
 
-## alpha.3 更新
+## alpha.4 · 给文件夹加一个撤销键
+
+Windows 实测中，我们先保存 1,000 帧 SVG 动画的历史，再模拟误删和覆盖。恢复后 1,000 个文件全部匹配，撤销恢复后 300 个新版也全部匹配。两次都逐一核对了文件名和 SHA-256。短片经过加速，实测分别约 100 秒和 81 秒。
+
+按 **F1** 用虚拟照片练习，按 **Ctrl+Shift+H** 打开当前文件夹的历史。可以单独找回一个文件，也能沿分支图探索不同方案。Git 仓库可查看状态、暂存全部或取消全部暂存。自研忽略规则仍有兼容性限制，提交前请复核暂存内容。
+
+文件历史目前仅支持 Windows，必须提前保存记录。请保留独立备份，先用临时文件试用。
 
 [合并、恢复和可选 Windows 工具](benchmarks/USAGE.md) · [实测与限制](benchmarks/RESULTS.md)
 
 两端均附带 trail 命令行工具，支持合并预览、校验和离线搜索。Mac 版位于 FolioTrail.app/Contents/Helpers。Windows 程序未签名，Mac 应用采用临时签名，未经 Apple 公证。
 
+## 文件历史（Windows）
+
+[使用说明](docs/FILE_HISTORY.md) · [设计说明](docs/HISTORY_DESIGN.md)
+
+点击工具栏的时钟按钮或按 `Ctrl+Shift+H` 打开 **文件历史**。底层是内容寻址的 DAG，界面里没有 Git 术语。
+
+- **时间线** 按从新到旧排列保存记录。点击任意记录或 ★ 手动还原点，只会预览当时的文件夹，不会改动现在的文件。
+- **分支树** 像思维导图一样显示所有方案：共同起点、分叉、合并和恢复路线一目了然。选中另一种方案即可查看、对比或合并到当前方案。
+- **对比** 左右并排显示任意两个时间点，新增、移除、修改、移动或重命名各有不同颜色与标记。
+- **创建还原点** 收藏此刻状态；**清理旧历史** 会先列出将移除多少条旧记录和内容、释放多少空间，再让你确认。
+- **恢复不是一键操作**：先展示完整的受影响文件清单和数量；确认后先把现在的文件自动保存为还原点，再应用所选状态。恢复本身也是历史中的一条记录，可直接点 **撤销这次恢复**，同样先预览影响。
+- **增量且去重**：未变化的文件复用上一份清单条目，不重复读取和存储；相同内容按 SHA-256 只存一份。顶部始终显示历史记录实际占用的磁盘空间和去重节省的空间。
+
+![深色模式下的文件历史时间线](docs/assets/history-timeline.png)
+
+| 分支树：所有方案在同一张 DAG 上 | 左右双栏对比 |
+|---|---|
+| ![文件历史分支树](docs/assets/history-branches.png) | ![文件历史对比模式](docs/assets/history-compare.png) |
+
+历史数据位于 `%LOCALAPPDATA%\FolioTrail\history\`，不会在被记录的文件夹里放入隐藏元数据。恢复前会把被替换或移除的文件移入临时备份，并写持久化日志；失败或中途崩溃会退回自动还原点。本次交付的文件历史界面在 Windows 原生外壳中，共享核心/状态可跨平台编译；macOS AppKit 历史窗口尚未接入。完整范围与限制见[使用说明](docs/FILE_HISTORY.md)。
+
+<img src="docs/assets/FolioTrail-zh.gif" alt="FolioTrail Windows 实录，展示即时筛选、图片预览和右栏 ZIP 浏览" width="100%" />
+
 ## 快速开始
 
-在 [Releases](https://github.com/ayanamilmy/foliotrail/releases/tag/v2.0.0-alpha.3) 下载对应 ZIP 和同名 .sha256。先比对摘要，再用临时文件试用。摘要只能验证文件一致性。
+在 [Releases](https://github.com/ayanamilmy/foliotrail/releases/tag/v2.0.0-alpha.4) 下载对应 ZIP 和同名 .sha256。先比对摘要，再用临时文件试用。摘要只能验证文件一致性。
 
 - Windows 11 x64 解压整个 Windows 包，保留两个助手程序，运行 FolioTrail.exe。
 - macOS 14+ 的预编译包面向 Apple Silicon。解压后将 FolioTrail.app 拖到“应用程序”。如系统阻止打开，请核对来源与签名或自行构建。

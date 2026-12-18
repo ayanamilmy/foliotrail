@@ -502,3 +502,66 @@ pub fn draw_sidebar_icon(
         }
     }
 }
+
+pub fn draw_history_clock(ctx: &ID2D1DeviceContext, r: RectF, brush: &ID2D1SolidColorBrush) {
+    let cx = (r.left + r.right) * 0.5;
+    let cy = (r.top + r.bottom) * 0.5;
+    let el = D2D1_ELLIPSE {
+        point: pt(cx, cy),
+        radiusX: 6.0,
+        radiusY: 6.0,
+    };
+    // SAFETY: Active D2D draw context.
+    unsafe { ctx.DrawEllipse(&el, brush, STROKE, None) };
+    line(ctx, cx, cy - 3.2, cx, cy, brush, 1.5);
+    line(ctx, cx, cy, cx + 2.8, cy + 1.3, brush, 1.5);
+    line(ctx, cx - 6.0, cy - 3.0, cx - 7.8, cy - 3.0, brush, 1.25);
+    line(ctx, cx - 7.8, cy - 3.0, cx - 7.8, cy - 1.2, brush, 1.25);
+}
+
+pub fn draw_star(ctx: &ID2D1DeviceContext, r: RectF, brush: &ID2D1SolidColorBrush, filled: bool) {
+    let cx = (r.left + r.right) * 0.5;
+    let cy = (r.top + r.bottom) * 0.5;
+    let mut points = Vec::with_capacity(10);
+    for i in 0..10 {
+        let radius = if i % 2 == 0 { 6.2 } else { 2.8 };
+        let angle = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 5.0;
+        points.push(pt(cx + radius * angle.cos(), cy + radius * angle.sin()));
+    }
+    for i in 0..10 {
+        let a = points[i];
+        let b = points[(i + 1) % 10];
+        if filled {
+            // SAFETY: Active D2D draw context; a bright thick outline plus spokes reads as a
+            // filled star at icon size without allocating a Direct2D path geometry.
+            unsafe {
+                ctx.DrawLine(a, b, brush, 1.8, None);
+                ctx.DrawLine(a, pt(cx, cy), brush, 1.2, None);
+            }
+        } else {
+            line(ctx, a.x, a.y, b.x, b.y, brush, 1.3);
+        }
+    }
+}
+
+pub fn draw_undo_arrow(ctx: &ID2D1DeviceContext, r: RectF, brush: &ID2D1SolidColorBrush) {
+    let cx = (r.left + r.right) * 0.5;
+    let cy = (r.top + r.bottom) * 0.5;
+    line(ctx, cx - 4.0, cy - 3.0, cx + 1.0, cy - 3.0, brush, STROKE);
+    line(ctx, cx + 1.0, cy - 3.0, cx + 4.0, cy, brush, STROKE);
+    line(ctx, cx + 4.0, cy, cx + 1.0, cy + 3.0, brush, STROKE);
+    line(ctx, cx + 1.0, cy + 3.0, cx - 4.0, cy + 3.0, brush, STROKE);
+    line(ctx, cx - 4.0, cy - 3.0, cx - 4.0, cy + 3.0, brush, STROKE);
+    line(ctx, cx - 4.0, cy - 3.0, cx - 6.0, cy - 3.0, brush, STROKE);
+    line(ctx, cx - 4.0, cy + 3.0, cx - 6.0, cy + 3.0, brush, STROKE);
+}
+
+pub fn draw_merge_icon(ctx: &ID2D1DeviceContext, r: RectF, brush: &ID2D1SolidColorBrush) {
+    let cx = (r.left + r.right) * 0.5;
+    let cy = (r.top + r.bottom) * 0.5;
+    line(ctx, cx - 5.5, cy - 5.0, cx - 5.5, cy - 1.0, brush, STROKE);
+    line(ctx, cx - 5.5, cy - 1.0, cx, cy + 2.0, brush, STROKE);
+    line(ctx, cx + 5.5, cy - 5.0, cx + 5.5, cy - 1.0, brush, STROKE);
+    line(ctx, cx + 5.5, cy - 1.0, cx, cy + 2.0, brush, STROKE);
+    line(ctx, cx, cy + 2.0, cx, cy + 5.5, brush, STROKE);
+}

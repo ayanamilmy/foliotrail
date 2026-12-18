@@ -13,8 +13,8 @@
 
 use core_model::{CloudStatus, SortDirection, SortKey, VfsScheme};
 use core_state::{
-    FocusTarget, InlineRenameState, PaneViewModel, SidebarSection, ToastLevel, ToastMessage,
-    ViewMode, ViewModel,
+    FocusTarget, HistoryCompareSide, HistoryDiffKind, HistoryUiState, InlineRenameState,
+    PaneViewModel, SidebarSection, ToastLevel, ToastMessage, ViewMode, ViewModel,
 };
 use thiserror::Error;
 use ui_tokens::{ChromeMetrics, Radii, Rgba, RowDensity, Spacing, ThemeMode, ThemeTokens};
@@ -29,10 +29,15 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_FEATURE, DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,
     DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_NORMAL,
     DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
-    DWRITE_TEXT_RANGE, DWRITE_WORD_WRAPPING_NO_WRAP,
+    DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
+    DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_RANGE, DWRITE_WORD_WRAPPING_NO_WRAP,
+    DWRITE_WORD_WRAPPING_WRAP,
 };
 
+use crate::history_layout::{
+    compute_history_sheet_layout, HistoryCompareLayout, HistoryDialogKind, HistoryDialogLayout,
+    HistoryGraphLayout, HistoryPreviewLayout, HistorySheetLayout, HistoryTimelineLayout,
+};
 use crate::i18n::{self, UiLang};
 use crate::icons;
 use crate::layout::{
@@ -121,6 +126,9 @@ pub struct ScenePainter {
     typography_tnum: IDWriteTypography,
     fmt_ui: IDWriteTextFormat,
     fmt_ui_sm: IDWriteTextFormat,
+    fmt_wrap_sm: IDWriteTextFormat,
+    fmt_ui_lg: IDWriteTextFormat,
+    fmt_ui_title: IDWriteTextFormat,
     fmt_ui_bold: IDWriteTextFormat,
     fmt_ui_section: IDWriteTextFormat,
     fmt_ui_center: IDWriteTextFormat,
@@ -166,6 +174,27 @@ impl ScenePainter {
             ui_font,
             11.5,
             DWRITE_FONT_WEIGHT_NORMAL,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+        )?;
+        let fmt_wrap_sm = make_wrap_fmt(
+            &dwrite,
+            ui_font,
+            11.5,
+            DWRITE_FONT_WEIGHT_NORMAL,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+        )?;
+        let fmt_ui_lg = make_fmt(
+            &dwrite,
+            ui_font,
+            15.0,
+            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+        )?;
+        let fmt_ui_title = make_fmt(
+            &dwrite,
+            ui_font,
+            21.0,
+            DWRITE_FONT_WEIGHT_SEMI_BOLD,
             DWRITE_TEXT_ALIGNMENT_LEADING,
         )?;
         let fmt_ui_bold = make_fmt(
@@ -239,6 +268,9 @@ impl ScenePainter {
             typography_tnum,
             fmt_ui,
             fmt_ui_sm,
+            fmt_wrap_sm,
+            fmt_ui_lg,
+            fmt_ui_title,
             fmt_ui_bold,
             fmt_ui_section,
             fmt_ui_center,
@@ -306,6 +338,16 @@ impl ScenePainter {
 
         self.draw_titlebar(ctx, b, &layout, vm, hover);
         self.draw_toolbar(ctx, b, &layout, vm, hover);
+
+        if vm.history.is_some() {
+            self.draw_history_sheet(ctx, b, &layout, vm, hover);
+            self.draw_status_bar(ctx, b, &layout, vm, hover);
+            if let Some(toast) = &vm.toast {
+                self.draw_toast_capsule(ctx, b, &layout, toast, false);
+            }
+            return Ok(layout);
+        }
+
         if let Some(sb) = layout.sidebar {
             self.draw_sidebar(ctx, b, sb, vm, hover);
         }
@@ -746,6 +788,23 @@ impl ScenePainter {
             tb.btn_view_mode,
             is_grid,
             if is_grid {
+                &b.accent_primary
+            } else {
+                &b.text_primary
+            },
+        );
+
+        self.draw_icon_btn_bg(
+            ctx,
+            b,
+            tb.btn_history,
+            hover == Some(HitTarget::ToggleHistory),
+            vm.history.is_some(),
+        );
+        icons::draw_history_clock(
+            ctx,
+            tb.btn_history,
+            if vm.history.is_some() {
                 &b.accent_primary
             } else {
                 &b.text_primary
@@ -1806,7 +1865,11 @@ impl ScenePainter {
         drawer_open: bool,
     ) {
         let toast_text = i18n::translate_toast(self.lang, &toast.text);
-        let est_w = (toast_text.chars().count() as f32 * 9.0 + 44.0).clamp(200.0, 560.0);
+        let text_width: f32 = toast_text
+            .chars()
+            .map(|ch| if ch.is_ascii() { 7.2 } else { 13.2 })
+            .sum();
+        let est_w = (text_width + 52.0).clamp(200.0, 720.0);
         let w = est_w.min(layout.width - 32.0);
         let h = 34.0;
         let left = (layout.width - w) * 0.5;
@@ -2355,6 +2418,2389 @@ impl ScenePainter {
     }
 }
 
+impl ScenePainter {
+    fn history_branch_brush<'a>(
+        &self,
+        b: &'a ThemeBrushes,
+        index: usize,
+    ) -> &'a ID2D1SolidColorBrush {
+        match index % 5 {
+            0 => &b.accent_primary,
+            1 => &b.status_success,
+            2 => &b.icon_media,
+            3 => &b.status_warning,
+            _ => &b.icon_archive,
+        }
+    }
+
+    fn history_note_branch_index(&self, ui: &HistoryUiState, note_id: u64) -> usize {
+        let Some(overview) = &ui.overview else {
+            return 0;
+        };
+        overview
+            .branches
+            .iter()
+            .position(|branch| ui.active_chain(branch.tip).contains(&note_id))
+            .unwrap_or(0)
+    }
+
+    // Draw primitive: geometry, text, style, hover and enabled state are all orthogonal inputs.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_history_button(
+        &self,
+        ctx: &ID2D1DeviceContext,
+        b: &ThemeBrushes,
+        rect: RectF,
+        label: &str,
+        primary: bool,
+        hovered: bool,
+        enabled: bool,
+    ) {
+        if primary {
+            if enabled {
+                fill_rr(ctx, rect, Radii::SM, &b.accent_primary);
+                if hovered {
+                    stroke_rr(ctx, rect, Radii::SM, &b.text_on_accent, 1.0);
+                }
+            } else {
+                fill_rr(ctx, rect, Radii::SM, &b.surface_input);
+                stroke_rr(ctx, rect, Radii::SM, &b.border_subtle, 1.0);
+            }
+        } else if enabled {
+            fill_rr(
+                ctx,
+                rect,
+                Radii::SM,
+                if hovered {
+                    &b.surface_hover
+                } else {
+                    &b.surface_canvas
+                },
+            );
+            stroke_rr(ctx, rect, Radii::SM, &b.border_subtle, 1.0);
+        } else {
+            fill_rr(ctx, rect, Radii::SM, &b.surface_input);
+        }
+        let foreground = if !enabled {
+            &b.text_muted
+        } else if primary {
+            &b.text_on_accent
+        } else {
+            &b.text_primary
+        };
+        self.draw_text(
+            ctx,
+            label,
+            &self.fmt_ui_bold,
+            RectF::new(
+                rect.left + 4.0,
+                rect.top + 1.0,
+                rect.right - 4.0,
+                rect.bottom - 1.0,
+            ),
+            foreground,
+        );
+    }
+
+    fn draw_history_sheet(
+        &self,
+        ctx: &ID2D1DeviceContext,
+        b: &ThemeBrushes,
+        layout: &WindowLayout,
+        vm: &ViewModel,
+        hover: Option<HitTarget>,
+    ) {
+        let Some(ui) = vm.history.as_ref() else {
+            return;
+        };
+        let Some(sheet) = compute_history_sheet_layout(
+            layout.width,
+            layout.height,
+            layout.toolbar.bounds.bottom,
+            layout.status_bar.bounds.top,
+            vm,
+        ) else {
+            return;
+        };
+        let sheet_shadow = RectF::new(
+            sheet.bounds.left + 3.0,
+            sheet.bounds.top + 6.0,
+            sheet.bounds.right + 3.0,
+            sheet.bounds.bottom + 8.0,
+        );
+        fill_rr(ctx, sheet_shadow, Radii::MD, &b.shadow_overlay);
+        fill_rr(ctx, sheet.bounds, Radii::MD, &b.surface_canvas);
+        stroke_rr(ctx, sheet.bounds, Radii::MD, &b.border_strong, 1.0);
+
+        self.draw_text(
+            ctx,
+            i18n::history_title(self.lang),
+            &self.fmt_ui_title,
+            sheet.title_rect,
+            &b.text_primary,
+        );
+        let subtitle = if let Some(git) = &ui.git {
+            i18n::history_git_status_line(
+                self.lang,
+                git,
+                git.recent
+                    .first()
+                    .map(|commit| commit.summary.as_str())
+                    .unwrap_or(""),
+            )
+        } else if let Some(error) = &ui.git_error {
+            i18n::history_git_error_line(self.lang, error)
+        } else {
+            i18n::history_subtitle(self.lang).to_owned()
+        };
+        self.draw_text(
+            ctx,
+            &clip_cols(&subtitle, 112),
+            &self.fmt_ui_sm,
+            sheet.subtitle_rect,
+            &b.text_secondary,
+        );
+        if let Some(overview) = &ui.overview {
+            let used = format_size(overview.storage.total_disk_bytes);
+            let saved = format_size(overview.storage.saved_bytes);
+            self.draw_text_tnum(
+                ctx,
+                &i18n::history_storage_line(self.lang, &used, &saved),
+                &self.fmt_tnum_right,
+                sheet.storage_rect,
+                &b.text_secondary,
+            );
+        }
+        if hover == Some(HitTarget::HistoryClose) {
+            fill_rr(ctx, sheet.close_btn, Radii::XS, &b.surface_hover);
+        }
+        icons::draw_close_x(ctx, sheet.close_btn, &b.text_secondary, 4.0);
+
+        for (mode, rect) in &sheet.mode_tabs {
+            let active = ui.mode == *mode;
+            let is_hover = hover == Some(HitTarget::HistoryModeTab { mode: *mode });
+            if active {
+                fill_rr(ctx, *rect, Radii::SM, &b.surface_selected);
+                stroke_rr(ctx, *rect, Radii::SM, &b.accent_primary, 1.0);
+            } else if is_hover {
+                fill_rr(ctx, *rect, Radii::SM, &b.surface_hover);
+            }
+            self.draw_text(
+                ctx,
+                i18n::history_mode(self.lang, *mode),
+                if active {
+                    &self.fmt_ui_bold
+                } else {
+                    &self.fmt_ui
+                },
+                RectF::new(
+                    rect.left + 4.0,
+                    rect.top + 1.0,
+                    rect.right - 4.0,
+                    rect.bottom - 1.0,
+                ),
+                if active {
+                    &b.accent_primary
+                } else {
+                    &b.text_secondary
+                },
+            );
+        }
+
+        let busy = ui.busy.is_some();
+        if let Some(git_btn) = sheet.git_btn {
+            self.draw_history_button(
+                ctx,
+                b,
+                git_btn,
+                i18n::history_git_actions_button(self.lang),
+                false,
+                hover == Some(HitTarget::HistoryOpenGitActions),
+                !busy,
+            );
+        }
+        self.draw_history_button(
+            ctx,
+            b,
+            sheet.gc_btn,
+            i18n::history_cleanup(self.lang),
+            false,
+            hover == Some(HitTarget::HistoryRequestGc),
+            !busy,
+        );
+        self.draw_history_button(
+            ctx,
+            b,
+            sheet.create_btn,
+            i18n::history_create_point(self.lang),
+            true,
+            hover == Some(HitTarget::HistoryCreatePoint),
+            !busy,
+        );
+
+        let footer_line = RectF::new(
+            sheet.footer.left,
+            sheet.footer.top,
+            sheet.footer.right,
+            sheet.footer.top + 1.0,
+        );
+        fill_rect(ctx, footer_line, &b.border_subtle);
+        self.draw_text(
+            ctx,
+            i18n::history_footer_tip(self.lang),
+            &self.fmt_ui_sm,
+            RectF::new(
+                sheet.footer.left,
+                sheet.footer.top + 2.0,
+                sheet.footer.left + sheet.footer.width() * 0.68,
+                sheet.footer.bottom,
+            ),
+            &b.text_muted,
+        );
+        if let Some(branch) = ui.current_branch() {
+            let name = crate::history_layout::branch_display_name(self.lang, branch, None);
+            self.draw_text(
+                ctx,
+                &i18n::history_branch_focus(self.lang, &name),
+                &self.fmt_ui_bold,
+                RectF::new(
+                    sheet.footer.left + sheet.footer.width() * 0.62,
+                    sheet.footer.top + 2.0,
+                    sheet.footer.right,
+                    sheet.footer.bottom,
+                ),
+                &b.text_secondary,
+            );
+        }
+
+        match &sheet.mode_layout {
+            crate::history_layout::HistoryModeLayout::Timeline(timeline) => {
+                self.draw_history_timeline(ctx, b, timeline, ui, hover);
+            }
+            crate::history_layout::HistoryModeLayout::Branches(graph) => {
+                self.draw_history_graph(ctx, b, graph, ui, hover);
+            }
+            crate::history_layout::HistoryModeLayout::Compare(compare) => {
+                self.draw_history_compare(ctx, b, compare, ui, hover);
+            }
+        }
+
+        if let Some(dialog) = &sheet.dialog {
+            self.draw_history_dialog(ctx, b, &sheet, dialog, ui, hover);
+        }
+        if ui.tutorial.is_none() {
+            self.draw_history_button(
+                ctx,
+                b,
+                sheet.tutorial_btn,
+                i18n::history_tutorial_open(self.lang),
+                false,
+                hover == Some(HitTarget::HistoryTutorialOpen),
+                !busy,
+            );
+        }
+        if let Some(tutorial) = &sheet.tutorial {
+            self.draw_history_tutorial(ctx, b, tutorial, ui, hover);
+        }
+    }
+
+    fn draw_history_tutorial(
+        &self,
+        ctx: &ID2D1DeviceContext,
+        b: &ThemeBrushes,
+        tutorial: &crate::history_layout::HistoryTutorialLayout,
+        ui: &HistoryUiState,
+        hover: Option<HitTarget>,
+    ) {
+        let Some(state) = ui.tutorial.as_ref() else {
+            return;
+        };
+        fill_rr(ctx, tutorial.card, Radii::MD, &b.surface_elevated);
+        stroke_rr(ctx, tutorial.card, Radii::MD, &b.border_strong, 1.0);
+        let left = tutorial.card.left + 24.0;
+        let right = tutorial.card.right - 24.0;
+        self.draw_text(
+            ctx,
+            i18n::history_tutorial_title(self.lang),
+            &self.fmt_ui_title,
+            RectF::new(
+                left,
+                tutorial.card.top + 16.0,
+                right - 104.0,
+                tutorial.card.top + 46.0,
+            ),
+            &b.text_primary,
+        );
+        self.draw_text(
+            ctx,
+            &i18n::history_tutorial_progress(self.lang, state.step.index(), state.completed),
+            &self.fmt_ui_sm,
+            tutorial.progress_rect,
+            &b.accent_primary,
+        );
+        self.draw_text(
+            ctx,
+            i18n::history_tutorial_note(self.lang),
+            &self.fmt_wrap_sm,
+            RectF::new(
+                left,
+                tutorial.card.top + 80.0,
+                right,
+                tutorial.card.top + 116.0,
+            ),
+            &b.text_secondary,
+        );
+        let tile_w = ((right - left - 24.0) / 3.0).max(60.0);
+        let tile_top = tutorial.card.top + 124.0;
+        // The simulated before/after states never borrow the real folder listing.
+        let (labels, marks, highlighted) =
+            i18n::history_practice_tiles(self.lang, state.result_step);
+        for (index, label) in labels.iter().enumerate() {
+            let x = left + index as f32 * (tile_w + 12.0);
+            let rect = RectF::new(x, tile_top, x + tile_w, tile_top + 68.0);
+            let active = highlighted[index];
+            fill_rr(
+                ctx,
+                rect,
+                Radii::SM,
+                if active {
+                    &b.surface_selected
+                } else {
+                    &b.surface_input
+                },
+            );
+            stroke_rr(
+                ctx,
+                rect,
+                Radii::SM,
+                if active {
+                    &b.accent_primary
+                } else {
+                    &b.border_subtle
+                },
+                1.0,
+            );
+            let mark = marks[index];
+            self.draw_text(
+                ctx,
+                mark,
+                &self.fmt_ui_title,
+                RectF::new(
+                    rect.left + 8.0,
+                    rect.top + 4.0,
+                    rect.right - 8.0,
+                    rect.top + 34.0,
+                ),
+                if active {
+                    &b.accent_primary
+                } else {
+                    &b.text_muted
+                },
+            );
+            self.draw_text(
+                ctx,
+                label,
+                &self.fmt_ui_sm,
+                RectF::new(
+                    rect.left + 6.0,
+                    rect.top + 38.0,
+                    rect.right - 4.0,
+                    rect.bottom - 2.0,
+                ),
+                &b.text_secondary,
+            );
+        }
+        let instruction = if state.completed {
+            i18n::history_tutorial_result(self.lang, 4)
+        } else {
+            i18n::history_tutorial_instruction(self.lang, state.step)
+        };
+        self.draw_text(
+            ctx,
+            instruction,
+            &self.fmt_wrap_sm,
+            RectF::new(
+                left,
+                tutorial.card.top + 208.0,
+                right,
+                tutorial.card.top + 262.0,
+            ),
+            &b.text_primary,
+        );
+        if let Some(step) = state.result_step {
+            let result = i18n::history_tutorial_result(self.lang, step);
+            fill_rr(
+                ctx,
+                RectF::new(
+                    left,
+                    tutorial.card.top + 270.0,
+                    right,
+                    tutorial.card.top + 316.0,
+                ),
+                Radii::SM,
+                &b.accent_subtle,
+            );
+            self.draw_text(
+                ctx,
+                result,
+                &self.fmt_wrap_sm,
+                RectF::new(
+                    left + 10.0,
+                    tutorial.card.top + 276.0,
+                    right - 10.0,
+                    tutorial.card.top + 312.0,
+                ),
+                &b.status_success,
+            );
+        }
+        self.draw_history_button(
+            ctx,
+            b,
+            tutorial.exit_btn,
+            i18n::history_tutorial_exit(self.lang),
+            false,
+            hover == Some(HitTarget::HistoryTutorialExit),
+            true,
+        );
+        self.draw_history_button(
+            ctx,
+            b,
+            tutorial.back_btn,
+            i18n::history_tutorial_back(self.lang),
+            false,
+            hover == Some(HitTarget::HistoryTutorialBack),
+            state.result_step.is_some() || state.completed,
+        );
+        self.draw_history_button(
+            ctx,
+            b,
+            tutorial.reset_btn,
+            i18n::history_tutorial_reset(self.lang),
+            false,
+            hover == Some(HitTarget::HistoryTutorialReset),
+            true,
+        );
+        let completed = state.completed;
+        self.draw_history_button(
+            ctx,
+            b,
+            tutorial.primary_btn,
+            i18n::history_tutorial_primary(self.lang, state.step, completed),
+            true,
+            hover
+                == Some(if completed {
+                    HitTarget::HistoryTutorialReset
+                } else {
+                    HitTarget::HistoryTutorialAdvance
+                }),
+            true,
+        );
+    }
+
+    fn draw_history_timeline(
+        &self,
+        ctx: &ID2D1DeviceContext,
+        b: &ThemeBrushes,
+        timeline: &HistoryTimelineLayout,
+        ui: &HistoryUiState,
+        hover: Option<HitTarget>,
+    ) {
+        fill_rr(ctx, timeline.panel, Radii::MD, &b.surface_input);
+        stroke_rr(ctx, timeline.panel, Radii::MD, &b.border_subtle, 1.0);
+        let branch_name = ui
+            .current_branch()
+            .map(|branch| crate::history_layout::branch_display_name(self.lang, branch, None))
+            .unwrap_or_else(|| i18n::history_main_plan(self.lang).to_owned());
+        let chain_len = ui.active_chain_chronological().len();
+        self.draw_text(
+            ctx,
+            &i18n::history_plan_header(self.lang, &branch_name, chain_len),
+            &self.fmt_ui_bold,
+            timeline.header,
+            &b.text_primary,
+        );
+
+        let line_x = timeline.panel.left + 34.0;
+        draw_vline(
+            ctx,
+            line_x,
+            timeline.viewport.top + 6.0,
+            timeline.viewport.bottom - 4.0,
+            &b.border_strong,
+        );
+        if timeline.rows.is_empty() {
+            self.draw_text(
+                ctx,
+                i18n::history_preview_loading(self.lang),
+                &self.fmt_ui_sm,
+                RectF::new(
+                    timeline.viewport.left + 52.0,
+                    timeline.viewport.top + 20.0,
+                    timeline.viewport.right - 12.0,
+                    timeline.viewport.top + 48.0,
+                ),
+                &b.text_muted,
+            );
+        }
+        for (id, rect) in &timeline.rows {
+            let Some(note) = ui.note(*id) else { continue };
+            let selected = ui.selected_note == Some(*id);
+            let is_hover = hover == Some(HitTarget::HistoryNote { snapshot_id: *id });
+            let card = RectF::new(
+                rect.left + 48.0,
+                rect.top + 2.0,
+                rect.right,
+                rect.bottom - 2.0,
+            );
+            if selected {
+                fill_rr(ctx, card, Radii::SM, &b.surface_selected);
+                stroke_rr(ctx, card, Radii::SM, &b.accent_primary, 1.0);
+            } else {
+                fill_rr(ctx, card, Radii::SM, &b.surface_canvas);
+                stroke_rr(
+                    ctx,
+                    card,
+                    Radii::SM,
+                    if is_hover {
+                        &b.border_strong
+                    } else {
+                        &b.border_subtle
+                    },
+                    1.0,
+                );
+            }
+
+            let cx = rect.left + 24.0;
+            let cy = (card.top + card.bottom) * 0.5;
+            let color = self.history_branch_brush(b, self.history_note_branch_index(ui, *id));
+            fill_circle(ctx, cx, cy, 9.5, &b.surface_input);
+            if note.is_manual_point() {
+                stroke_circle(ctx, cx, cy, 9.0, &b.status_warning, 1.6);
+                icons::draw_star(
+                    ctx,
+                    RectF::new(cx - 7.0, cy - 7.0, cx + 7.0, cy + 7.0),
+                    &b.status_warning,
+                    true,
+                );
+            } else {
+                stroke_circle(
+                    ctx,
+                    cx,
+                    cy,
+                    if note.is_current { 9.0 } else { 8.0 },
+                    if selected || note.is_current {
+                        &b.accent_primary
+                    } else {
+                        color
+                    },
+                    if note.is_current { 2.2 } else { 1.5 },
+                );
+                fill_circle(
+                    ctx,
+                    cx,
+                    cy,
+                    if note.is_current { 4.4 } else { 3.2 },
+                    if note.is_current {
+                        &b.accent_primary
+                    } else {
+                        color
+                    },
+                );
+            }
+
+            let time_rect = RectF::new(
+                card.left + 12.0,
+                card.top + 5.0,
+                card.right - 82.0,
+                card.top + 21.0,
+            );
+            self.draw_text(
+                ctx,
+                &note.time_label,
+                &self.fmt_ui_sm,
+                time_rect,
+                &b.text_muted,
+            );
+            let badge = i18n::history_note_badge(self.lang, note.kind);
+            if !badge.is_empty() {
+                let badge_color = if note.is_manual_point() {
+                    &b.status_warning
+                } else {
+                    &b.text_muted
+                };
+                self.draw_text(
+                    ctx,
+                    badge,
+                    &self.fmt_ui_sm,
+                    RectF::new(
+                        card.left + 92.0,
+                        card.top + 5.0,
+                        card.right - 80.0,
+                        card.top + 21.0,
+                    ),
+                    badge_color,
+                );
+            }
+            if note.is_current {
+                let pill = RectF::new(
+                    card.right - 76.0,
+                    card.top + 7.0,
+                    card.right - 8.0,
+                    card.top + 24.0,
+                );
+                fill_rr(ctx, pill, Radii::PILL, &b.accent_subtle);
+                self.draw_text(
+                    ctx,
+                    i18n::history_current_badge(self.lang),
+                    &self.fmt_ui_sm,
+                    pill,
+                    &b.accent_primary,
+                );
+            }
+            self.draw_text(
+                ctx,
+                &clip_cols(&note.title, 48),
+                &self.fmt_ui_bold,
+                RectF::new(
+                    card.left + 12.0,
+                    card.top + 20.0,
+                    card.right - 10.0,
+                    card.top + 43.0,
+                ),
+                &b.text_primary,
+            );
+            self.draw_text(
+                ctx,
+                &clip_cols(&note.subtitle, 52),
+                &self.fmt_ui_sm,
+                RectF::new(
+                    card.left + 12.0,
+                    card.top + 42.0,
+                    card.right - 10.0,
+                    card.bottom - 2.0,
+                ),
+                &b.text_secondary,
+            );
+        }
+        self.draw_history_preview(ctx, b, &timeline.preview, ui, hover);
+    }
+
+    fn draw_history_graph(
+        &self,
+        ctx: &ID2D1DeviceContext,
+        b: &ThemeBrushes,
+        graph: &HistoryGraphLayout,
+        ui: &HistoryUiState,
+        hover: Option<HitTarget>,
+    ) {
+        fill_rr(ctx, graph.panel, Radii::MD, &b.surface_input);
+        stroke_rr(ctx, graph.panel, Radii::MD, &b.border_subtle, 1.0);
+        self.draw_text(
+            ctx,
+            i18n::history_graph_header(self.lang),
+            &self.fmt_ui_bold,
+            graph.header,
+            &b.text_primary,
+        );
+        if let Some(overview) = &ui.overview {
+            for legend in &graph.legend {
+                let Some(branch) = overview
+                    .branches
+                    .iter()
+                    .find(|branch| branch.id == legend.branch_id)
+                else {
+                    continue;
+                };
+                let is_current = overview.current_branch == branch.id;
+                if is_current {
+                    fill_rr(ctx, legend.rect, Radii::PILL, &b.accent_subtle);
+                } else {
+                    fill_rr(ctx, legend.rect, Radii::PILL, &b.surface_canvas);
+                }
+                let idx = crate::history_layout::branch_color_index(overview, branch.id);
+                let color = self.history_branch_brush(b, idx);
+                fill_circle(
+                    ctx,
+                    legend.rect.left + 13.0,
+                    (legend.rect.top + legend.rect.bottom) * 0.5,
+                    4.0,
+                    color,
+                );
+                let name = crate::history_layout::branch_display_name(self.lang, branch, None);
+                self.draw_text(
+                    ctx,
+                    &clip_cols(&name, 16),
+                    &self.fmt_ui_sm,
+                    RectF::new(
+                        legend.rect.left + 23.0,
+                        legend.rect.top,
+                        legend.rect.right - 6.0,
+                        legend.rect.bottom,
+                    ),
+                    if is_current {
+                        &b.accent_primary
+                    } else {
+                        &b.text_secondary
+                    },
+                );
+            }
+        }
+        for (control, rect) in &graph.controls {
+            let (label, target, primary) = match control {
+                crate::history_layout::HistoryGraphControl::ZoomOut => {
+                    ("−", HitTarget::HistoryGraphZoomOut, false)
+                }
+                crate::history_layout::HistoryGraphControl::ZoomIn => {
+                    ("+", HitTarget::HistoryGraphZoomIn, false)
+                }
+                crate::history_layout::HistoryGraphControl::Fit => (
+                    i18n::history_graph_fit(self.lang),
+                    HitTarget::HistoryGraphFit,
+                    false,
+                ),
+                crate::history_layout::HistoryGraphControl::Fold => (
+                    i18n::history_graph_fold(self.lang, ui.graph_folded),
+                    HitTarget::HistoryGraphFold,
+                    false,
+                ),
+                crate::history_layout::HistoryGraphControl::Locate => (
+                    i18n::history_graph_locate(self.lang),
+                    HitTarget::HistoryGraphLocateCurrent,
+                    true,
+                ),
+            };
+            self.draw_history_button(
+                ctx,
+                b,
+                *rect,
+                label,
+                primary,
+                hover == Some(target),
+                ui.busy.is_none(),
+            );
+        }
+        // SAFETY: Called during an active Direct2D draw frame; the matching pop is below and
+        // every node/edge draw in between is straight-line code with no early return.
+        unsafe {
+            ctx.PushAxisAlignedClip(&to_d2d_rect(graph.viewport), D2D1_ANTIALIAS_MODE_ALIASED)
+        };
+        let mut visible: std::collections::HashMap<u64, RectF> = std::collections::HashMap::new();
+        for (id, rect) in &graph.nodes {
+            visible.insert(*id, *rect);
+        }
+        for (parent, child) in &graph.edges {
+            if let (Some(parent_rect), Some(child_rect)) = (visible.get(parent), visible.get(child))
+            {
+                let color =
+                    self.history_branch_brush(b, self.history_note_branch_index(ui, *child));
+                let p0 = (
+                    parent_rect.right,
+                    (parent_rect.top + parent_rect.bottom) * 0.5,
+                );
+                let p1 = (child_rect.left, (child_rect.top + child_rect.bottom) * 0.5);
+                draw_curve(ctx, p0, p1, color, 1.7);
+            }
+        }
+        for (id, rect) in &graph.nodes {
+            let Some(note) = ui.note(*id) else { continue };
+            let selected = ui.selected_note == Some(*id);
+            let is_hover = hover == Some(HitTarget::HistoryNote { snapshot_id: *id });
+            let color = self.history_branch_brush(b, self.history_note_branch_index(ui, *id));
+            fill_rr(
+                ctx,
+                *rect,
+                Radii::MD,
+                if selected {
+                    &b.surface_selected
+                } else {
+                    &b.surface_canvas
+                },
+            );
+            stroke_rr(
+                ctx,
+                *rect,
+                Radii::MD,
+                if selected {
+                    &b.accent_primary
+                } else if is_hover {
+                    &b.border_strong
+                } else {
+                    color
+                },
+                if selected { 1.6 } else { 1.1 },
+            );
+            let bar = RectF::new(
+                rect.left + 2.0,
+                rect.top + 9.0,
+                rect.left + 5.0,
+                rect.bottom - 9.0,
+            );
+            fill_rr(ctx, bar, Radii::PILL, color);
+            let time_text = if selected && !note.is_current {
+                format!(
+                    "{} · {}",
+                    i18n::history_previewing_label(self.lang),
+                    note.time_label
+                )
+            } else {
+                note.time_label.clone()
+            };
+            let time_cols = (((rect.width() - 34.0) / 7.2).floor() as usize).clamp(8, 30);
+            self.draw_text(
+                ctx,
+                &clip_cols(&time_text, time_cols),
+                &self.fmt_ui_sm,
+                RectF::new(
+                    rect.left + 11.0,
+                    rect.top + 4.0,
+                    rect.right - 20.0,
+                    rect.top + 20.0,
+                ),
+                &b.text_muted,
+            );
+            if note.is_current {
+                fill_circle(
+                    ctx,
+                    rect.right - 12.0,
+                    rect.top + 13.0,
+                    3.4,
+                    &b.accent_primary,
+                );
+            } else if note.is_manual_point() {
+                icons::draw_star(
+                    ctx,
+                    RectF::new(
+                        rect.right - 20.0,
+                        rect.top + 4.0,
+                        rect.right - 6.0,
+                        rect.top + 18.0,
+                    ),
+                    &b.status_warning,
+                    true,
+                );
+            }
+            let title_cols = (((rect.width() - 22.0) / 7.2).floor() as usize).max(6);
+            self.draw_text(
+                ctx,
+                &clip_cols(&note.title, title_cols),
+                &self.fmt_ui_bold,
+                RectF::new(
+                    rect.left + 11.0,
+                    rect.top + 18.0,
+                    rect.right - 6.0,
+                    rect.bottom - 3.0,
+                ),
+                &b.text_primary,
+            );
+        }
+        // SAFETY: Pairs with `PushAxisAlignedClip` above; all nodes/edges are now drawn.
+        unsafe { ctx.PopAxisAlignedClip() };
+        self.draw_history_preview(ctx, b, &graph.preview, ui, hover);
+    }
+
+    fn draw_history_preview(
+        &self,
+        ctx: &ID2D1DeviceContext,
+        b: &ThemeBrushes,
+        preview: &HistoryPreviewLayout,
+        ui: &HistoryUiState,
+        hover: Option<HitTarget>,
+    ) {
+        fill_rr(ctx, preview.panel, Radii::MD, &b.surface_input);
+        stroke_rr(ctx, preview.panel, Radii::MD, &b.border_subtle, 1.0);
+        let Some(note) = ui.selected() else {
+            self.draw_text(
+                ctx,
+                i18n::history_preview_loading(self.lang),
+                &self.fmt_ui_sm,
+                RectF::new(
+                    preview.panel.left + 16.0,
+                    preview.panel.top + 16.0,
+                    preview.panel.right - 16.0,
+                    preview.panel.top + 40.0,
+                ),
+                &b.text_muted,
+            );
+            return;
+        };
+        self.draw_text(
+            ctx,
+            &note.title,
+            &self.fmt_ui_lg,
+            preview.title_rect,
+            &b.text_primary,
+        );
+        let badge = i18n::history_note_badge(self.lang, note.kind);
+        let meta = if note.is_current && badge.is_empty() {
+            format!(
+                "{}  ·  {}",
+                note.time_label,
+                i18n::history_preview_footer(self.lang)
+            )
+        } else if note.is_current {
+            format!(
+                "{}  ·  {}",
+                note.time_label,
+                i18n::history_current_badge(self.lang)
+            )
+        } else if badge.is_empty() {
+            format!(
+                "{}  ·  {}  ·  {}",
+                i18n::history_previewing_label(self.lang),
+                note.time_label,
+                i18n::history_preview_footer(self.lang)
+            )
+        } else {
+            format!(
+                "{}  ·  {}  ·  {}",
+                i18n::history_previewing_label(self.lang),
+                note.time_label,
+                badge
+            )
+        };
+        self.draw_text_tnum(
+            ctx,
+            &clip_cols(&meta, 50),
+            &self.fmt_tnum_left,
+            preview.meta_rect,
+            if note.is_manual_point() {
+                &b.status_warning
+            } else {
+                &b.text_secondary
+            },
+        );
+
+        let actions_enabled = ui.busy.is_none();
+        if let Some(rect) = preview.return_now_btn {
+            self.draw_history_button(
+                ctx,
+                b,
+                rect,
+                i18n::history_return_now_button(self.lang),
+                false,
+                hover == Some(HitTarget::HistoryReturnNow),
+                actions_enabled,
+            );
+        }
+        self.draw_history_button(
+            ctx,
+            b,
+            preview.compare_btn,
+            i18n::history_compare_button(self.lang),
+            false,
+            hover == Some(HitTarget::HistoryCompareWithCurrent),
+            actions_enabled,
+        );
+        if let Some((target, rect)) = preview.undo_btn {
+            self.draw_history_button(
+                ctx,
+                b,
+                rect,
+                i18n::history_undo_restore_button(self.lang),
+                false,
+                hover == Some(HitTarget::HistoryUndo { target }),
+                actions_enabled,
+            );
+        }
+        if let Some((other, rect)) = preview.merge_btn {
+            self.draw_history_button(
+                ctx,
+                b,
+                rect,
+                i18n::history_merge_button(self.lang),
+                false,
+                hover == Some(HitTarget::HistoryMerge { other }),
+                actions_enabled,
+            );
+        }
+        if let Some((snapshot_id, pinned, rect)) = preview.pin_btn {
+            self.draw_history_button(
+                ctx,
+                b,
+                rect,
+                i18n::history_pin_button(self.lang, pinned),
+                false,
+                hover == Some(HitTarget::HistoryTogglePin { snapshot_id }),
+                actions_enabled,
+            );
+        }
+        if let Some((target, rect)) = preview.restore_btn {
+            self.draw_history_button(
+                ctx,
+                b,
+                rect,
+                i18n::history_restore_button(self.lang),
+                true,
+                hover == Some(HitTarget::HistoryRestore { target }),
+                actions_enabled,
+            );
+        } else if note.is_current {
+            let pill = RectF::new(
+                (preview.panel.right - 112.0).max(preview.panel.left + 16.0),
+                preview.panel.top + 66.0,
+                preview.panel.right - 16.0,
+                preview.panel.top + 94.0,
+            );
+            fill_rr(ctx, pill, Radii::PILL, &b.accent_subtle);
+            self.draw_text(
+                ctx,
+                i18n::history_at_current(self.lang),
+                &self.fmt_ui_bold,
+                pill,
+                &b.accent_primary,
+            );
+        }
+
+        if !ui.preview_folder.is_empty() {
+            let hovered = hover == Some(HitTarget::HistoryPreviewParent);
+            if hovered {
+                fill_rr(ctx, preview.up_btn, Radii::SM, &b.surface_hover);
+            }
+            icons::draw_arrow_up(ctx, preview.up_btn, &b.text_secondary);
+        }
+        let crumb_left = if ui.preview_folder.is_empty() {
+            preview.crumbs_rect.left
+        } else {
+            preview.up_btn.right + 8.0
+        };
+        self.draw_text(
+            ctx,
+            &clip_cols(
+                &i18n::history_root_crumbs(self.lang, &ui.preview_folder),
+                58,
+            ),
+            &self.fmt_ui_bold,
+            RectF::new(
+                crumb_left,
+                preview.crumbs_rect.top,
+                preview.crumbs_rect.right,
+                preview.crumbs_rect.bottom,
+            ),
+            &b.accent_primary,
+        );
+
+        let (name_h, date_h, size_h) = i18n::history_preview_table(self.lang);
+        self.draw_text(
+            ctx,
+            name_h,
+            &self.fmt_ui_sm,
+            RectF::new(
+                preview.viewport.left + 8.0,
+                preview.table_header.top,
+                preview.name_right,
+                preview.table_header.bottom,
+            ),
+            &b.text_muted,
+        );
+        if preview.date_left < preview.size_left - 8.0 {
+            self.draw_text(
+                ctx,
+                date_h,
+                &self.fmt_ui_sm,
+                RectF::new(
+                    preview.date_left,
+                    preview.table_header.top,
+                    preview.size_left - 4.0,
+                    preview.table_header.bottom,
+                ),
+                &b.text_muted,
+            );
+        }
+        self.draw_text(
+            ctx,
+            size_h,
+            &self.fmt_ui_sm,
+            RectF::new(
+                preview.size_left,
+                preview.table_header.top,
+                preview.viewport.right - 6.0,
+                preview.table_header.bottom,
+            ),
+            &b.text_muted,
+        );
+        draw_hline(
+            ctx,
+            preview.viewport.left,
+            preview.viewport.right,
+            preview.table_header.bottom,
+            &b.border_subtle,
+        );
+
+        if ui.preview_loading {
+            self.draw_text(
+                ctx,
+                i18n::history_preview_loading(self.lang),
+                &self.fmt_ui_sm,
+                RectF::new(
+                    preview.viewport.left + 10.0,
+                    preview.viewport.top + 16.0,
+                    preview.viewport.right - 10.0,
+                    preview.viewport.top + 42.0,
+                ),
+                &b.text_secondary,
+            );
+        } else if let Some(error) = &ui.preview_error {
+            self.draw_text(
+                ctx,
+                &clip_cols(error, 64),
+                &self.fmt_ui_sm,
+                RectF::new(
+                    preview.viewport.left + 10.0,
+                    preview.viewport.top + 16.0,
+                    preview.viewport.right - 10.0,
+                    preview.viewport.top + 42.0,
+                ),
+                &b.status_danger,
+            );
+        } else if ui.preview_rows.is_empty() {
+            self.draw_text(
+                ctx,
+                i18n::history_preview_empty(self.lang),
+                &self.fmt_ui_sm,
+                RectF::new(
+                    preview.viewport.left + 10.0,
+                    preview.viewport.top + 20.0,
+                    preview.viewport.right - 10.0,
+                    preview.viewport.top + 48.0,
+                ),
+                &b.text_muted,
+            );
+        }
+
+        for (index, row_rect) in &preview.rows {
+            let Some(row) = ui.preview_rows.get(*index) else {
+                continue;
+            };
+            if hover == Some(HitTarget::HistoryPreviewRow { index: *index }) {
+                fill_rr(ctx, *row_rect, Radii::XS, &b.surface_hover);
+            }
+            let icon_rect = RectF::new(
+                row_rect.left + 10.0,
+                row_rect.top + 6.0,
+                row_rect.left + 30.0,
+                row_rect.bottom - 6.0,
+            );
+            let ext = row.name.rsplit_once('.').map_or("", |(_, ext)| ext);
+            icons::draw_file_icon(
+                ctx,
+                icon_rect,
+                if row.is_dir {
+                    core_model::EntryKind::Directory
+                } else {
+                    core_model::EntryKind::File
+                },
+                ext,
+                icons::FileIconBrushes {
+                    folder_fill: &b.icon_folder_fill,
+                    folder_stroke: &b.icon_folder_stroke,
+                    accent: file_accent_brush(b, ext),
+                    muted: &b.text_muted,
+                },
+            );
+            let name_cols =
+                (((preview.name_right - (row_rect.left + 38.0)) / 7.0).floor() as usize).max(6);
+            self.draw_text(
+                ctx,
+                &clip_cols(&row.name, name_cols),
+                &self.fmt_ui,
+                RectF::new(
+                    row_rect.left + 38.0,
+                    row_rect.top,
+                    preview.name_right,
+                    row_rect.bottom,
+                ),
+                &b.text_primary,
+            );
+            if preview.date_left < preview.size_left - 8.0 {
+                let stamp = format_unix_ns(row.modified_ms.saturating_mul(1_000_000));
+                self.draw_text_tnum(
+                    ctx,
+                    &stamp,
+                    &self.fmt_tnum_right,
+                    RectF::new(
+                        preview.date_left,
+                        row_rect.top,
+                        preview.size_left - 4.0,
+                        row_rect.bottom,
+                    ),
+                    &b.text_secondary,
+                );
+            }
+            let size_text = if row.is_dir {
+                "—".to_owned()
+            } else {
+                format_size(row.size)
+            };
+            self.draw_text_tnum(
+                ctx,
+                &size_text,
+                &self.fmt_tnum_right,
+                RectF::new(
+                    preview.size_left,
+                    row_rect.top,
+                    preview.viewport.right - 6.0,
+                    row_rect.bottom,
+                ),
+                &b.text_secondary,
+            );
+        }
+
+        self.draw_text_tnum(
+            ctx,
+            &i18n::history_preview_counts(
+                self.lang,
+                ui.preview_total_files,
+                &format_size(ui.preview_total_bytes),
+            ),
+            &self.fmt_tnum_left,
+            preview.footer,
+            &b.text_secondary,
+        );
+        self.draw_text(
+            ctx,
+            i18n::history_preview_footer(self.lang),
+            &self.fmt_ui_sm,
+            RectF::new(
+                preview.footer.left + preview.footer.width() * 0.5,
+                preview.footer.top,
+                preview.footer.right,
+                preview.footer.bottom,
+            ),
+            &b.text_muted,
+        );
+    }
+
+    // Picker primitive: the two arrow hit rectangles are passed separately to keep the shared
+    // layout as the single source of truth for painting and hit-testing.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_compare_picker(
+        &self,
+        ctx: &ID2D1DeviceContext,
+        b: &ThemeBrushes,
+        ui: &HistoryUiState,
+        side: HistoryCompareSide,
+        card: RectF,
+        prev: RectF,
+        next: RectF,
+        hover: Option<HitTarget>,
+    ) {
+        fill_rr(ctx, card, Radii::SM, &b.surface_canvas);
+        stroke_rr(ctx, card, Radii::SM, &b.border_subtle, 1.0);
+        let prev_hover = hover == Some(HitTarget::HistoryCompareStep { side, delta: -1 });
+        let next_hover = hover == Some(HitTarget::HistoryCompareStep { side, delta: 1 });
+        if prev_hover {
+            fill_rr(ctx, prev, Radii::XS, &b.surface_hover);
+        }
+        if next_hover {
+            fill_rr(ctx, next, Radii::XS, &b.surface_hover);
+        }
+        icons::draw_arrow_left(ctx, prev, &b.text_secondary);
+        icons::draw_arrow_right(ctx, next, &b.text_secondary);
+        let label = match side {
+            HistoryCompareSide::From => i18n::history_compare_older(self.lang),
+            HistoryCompareSide::To => i18n::history_compare_newer(self.lang),
+        };
+        let (time, title) = ui
+            .compare_label(side)
+            .map(|note| (note.time_label.as_str(), note.title.as_str()))
+            .unwrap_or(("", "—"));
+        let inner = RectF::new(
+            prev.right + 6.0,
+            card.top + 2.0,
+            next.left - 6.0,
+            card.bottom - 2.0,
+        );
+        self.draw_text_tnum(
+            ctx,
+            &format!("{}  ·  {}", label, time),
+            &self.fmt_tnum_left,
+            RectF::new(inner.left, inner.top, inner.right, inner.top + 17.0),
+            &b.text_muted,
+        );
+        self.draw_text(
+            ctx,
+            &clip_cols(title, 30),
+            &self.fmt_ui_bold,
+            RectF::new(inner.left, inner.top + 15.0, inner.right, inner.bottom),
+            &b.text_primary,
+        );
+    }
+
+    fn draw_history_compare(
+        &self,
+        ctx: &ID2D1DeviceContext,
+        b: &ThemeBrushes,
+        compare: &HistoryCompareLayout,
+        ui: &HistoryUiState,
+        hover: Option<HitTarget>,
+    ) {
+        fill_rr(ctx, compare.panel, Radii::MD, &b.surface_input);
+        stroke_rr(ctx, compare.panel, Radii::MD, &b.border_subtle, 1.0);
+        self.draw_compare_picker(
+            ctx,
+            b,
+            ui,
+            HistoryCompareSide::From,
+            compare.from_card,
+            compare.from_prev,
+            compare.from_next,
+            hover,
+        );
+        self.draw_compare_picker(
+            ctx,
+            b,
+            ui,
+            HistoryCompareSide::To,
+            compare.to_card,
+            compare.to_prev,
+            compare.to_next,
+            hover,
+        );
+        let swap_hover = hover == Some(HitTarget::HistoryCompareSwap);
+        fill_rr(
+            ctx,
+            compare.swap_btn,
+            Radii::SM,
+            if swap_hover {
+                &b.surface_hover
+            } else {
+                &b.surface_canvas
+            },
+        );
+        stroke_rr(ctx, compare.swap_btn, Radii::SM, &b.border_subtle, 1.0);
+        self.draw_text(
+            ctx,
+            "⇄",
+            &self.fmt_ui_lg,
+            compare.swap_btn,
+            &b.text_secondary,
+        );
+        if compare.summary_rect.width() > 90.0 {
+            let summary = i18n::history_compare_counts(self.lang, &ui.compare_counts);
+            if !summary.is_empty() {
+                self.draw_text_tnum(
+                    ctx,
+                    &clip_cols(&summary, 52),
+                    &self.fmt_tnum_left,
+                    RectF::new(
+                        compare.summary_rect.left,
+                        compare.summary_rect.top + 8.0,
+                        compare.summary_rect.right,
+                        compare.summary_rect.bottom - 8.0,
+                    ),
+                    &b.text_secondary,
+                );
+            }
+        }
+
+        fill_rr(ctx, compare.table_header, Radii::XS, &b.surface_canvas);
+        let (left_h, right_h) = i18n::history_compare_table(self.lang);
+        self.draw_text(
+            ctx,
+            left_h,
+            &self.fmt_ui_sm,
+            RectF::new(
+                compare.left_x,
+                compare.table_header.top,
+                compare.mid_x - 8.0,
+                compare.table_header.bottom,
+            ),
+            &b.text_muted,
+        );
+        self.draw_text(
+            ctx,
+            right_h,
+            &self.fmt_ui_sm,
+            RectF::new(
+                compare.right_x,
+                compare.table_header.top,
+                compare.right_end,
+                compare.table_header.bottom,
+            ),
+            &b.text_muted,
+        );
+
+        if ui.compare_loading {
+            self.draw_text(
+                ctx,
+                i18n::history_compare_loading(self.lang),
+                &self.fmt_ui_sm,
+                RectF::new(
+                    compare.viewport.left + 24.0,
+                    compare.viewport.top + 30.0,
+                    compare.viewport.right - 24.0,
+                    compare.viewport.top + 58.0,
+                ),
+                &b.text_secondary,
+            );
+        } else if let Some(error) = &ui.compare_error {
+            self.draw_text(
+                ctx,
+                &clip_cols(error, 90),
+                &self.fmt_ui_sm,
+                RectF::new(
+                    compare.viewport.left + 24.0,
+                    compare.viewport.top + 30.0,
+                    compare.viewport.right - 24.0,
+                    compare.viewport.top + 58.0,
+                ),
+                &b.status_danger,
+            );
+        } else if ui.compare_rows.is_empty() {
+            self.draw_text(
+                ctx,
+                i18n::history_compare_empty(self.lang),
+                &self.fmt_ui_sm,
+                RectF::new(
+                    compare.viewport.left + 24.0,
+                    compare.viewport.top + 30.0,
+                    compare.viewport.right - 24.0,
+                    compare.viewport.top + 58.0,
+                ),
+                &b.text_muted,
+            );
+        }
+
+        for (index, row_rect) in &compare.rows {
+            let Some(row) = ui.compare_rows.get(*index) else {
+                continue;
+            };
+            let kind = row.kind.unwrap_or(HistoryDiffKind::Modified);
+            let color = diff_brush(b, kind);
+            let badge_rect = RectF::new(
+                row_rect.left + 8.0,
+                row_rect.top + 5.0,
+                row_rect.left + 26.0,
+                row_rect.bottom - 5.0,
+            );
+            fill_rr(ctx, badge_rect, Radii::XS, &b.surface_canvas);
+            self.draw_text(
+                ctx,
+                i18n::history_diff_letter(self.lang, kind),
+                &self.fmt_ui_center,
+                badge_rect,
+                color,
+            );
+            let left_path_rect = RectF::new(
+                compare.left_x,
+                row_rect.top,
+                compare.mid_x - 82.0,
+                row_rect.bottom,
+            );
+            let left_size_rect = RectF::new(
+                compare.mid_x - 80.0,
+                row_rect.top,
+                compare.mid_x - 4.0,
+                row_rect.bottom,
+            );
+            let right_path_rect = RectF::new(
+                compare.right_x,
+                row_rect.top,
+                compare.right_end - 74.0,
+                row_rect.bottom,
+            );
+            let right_size_rect = RectF::new(
+                compare.right_end - 72.0,
+                row_rect.top,
+                compare.right_end,
+                row_rect.bottom,
+            );
+            let left_cols =
+                (((left_path_rect.right - left_path_rect.left) / 7.0).floor() as usize).max(6);
+            let right_cols =
+                (((right_path_rect.right - right_path_rect.left) / 7.0).floor() as usize).max(6);
+            if kind != HistoryDiffKind::Added {
+                let path = row.from_path.as_deref().unwrap_or(&row.path);
+                self.draw_text(
+                    ctx,
+                    &clip_cols(path, left_cols),
+                    &self.fmt_ui,
+                    left_path_rect,
+                    if kind == HistoryDiffKind::Removed {
+                        &b.text_primary
+                    } else {
+                        &b.text_secondary
+                    },
+                );
+                if !row.is_dir {
+                    if let Some(size) = row.size_before {
+                        self.draw_text_tnum(
+                            ctx,
+                            &format_size(size),
+                            &self.fmt_tnum_right,
+                            left_size_rect,
+                            &b.text_muted,
+                        );
+                    }
+                }
+            }
+            if kind != HistoryDiffKind::Removed {
+                self.draw_text(
+                    ctx,
+                    &clip_cols(&row.path, right_cols),
+                    &self.fmt_ui,
+                    right_path_rect,
+                    &b.text_primary,
+                );
+                if !row.is_dir {
+                    if let Some(size) = row.size_after {
+                        self.draw_text_tnum(
+                            ctx,
+                            &format_size(size),
+                            &self.fmt_tnum_right,
+                            right_size_rect,
+                            &b.text_secondary,
+                        );
+                    }
+                }
+            }
+            let arrow = RectF::new(
+                compare.mid_x,
+                row_rect.top + 6.0,
+                compare.mid_x + 26.0,
+                row_rect.bottom - 6.0,
+            );
+            icons::draw_arrow_right(ctx, arrow, color);
+            draw_hline(
+                ctx,
+                row_rect.left + 8.0,
+                row_rect.right - 8.0,
+                row_rect.bottom,
+                &b.border_subtle,
+            );
+        }
+        self.draw_text(
+            ctx,
+            i18n::history_compare_hint(self.lang),
+            &self.fmt_ui_sm,
+            RectF::new(
+                compare.footer.left,
+                compare.footer.top,
+                compare.footer.left + compare.footer.width() * 0.72,
+                compare.footer.bottom,
+            ),
+            &b.text_muted,
+        );
+    }
+
+    fn draw_history_dialog(
+        &self,
+        ctx: &ID2D1DeviceContext,
+        b: &ThemeBrushes,
+        sheet: &HistorySheetLayout,
+        dialog: &HistoryDialogLayout,
+        ui: &HistoryUiState,
+        hover: Option<HitTarget>,
+    ) {
+        fill_rr(ctx, sheet.bounds, Radii::MD, &b.shadow_overlay);
+        let shadow = RectF::new(
+            dialog.card.left + 4.0,
+            dialog.card.top + 8.0,
+            dialog.card.right + 4.0,
+            dialog.card.bottom + 10.0,
+        );
+        fill_rr(ctx, shadow, Radii::MD, &b.shadow_overlay);
+        fill_rr(ctx, dialog.card, Radii::MD, &b.surface_elevated);
+        stroke_rr(ctx, dialog.card, Radii::MD, &b.border_strong, 1.0);
+
+        match dialog.kind {
+            HistoryDialogKind::Waiting => {
+                self.draw_text(
+                    ctx,
+                    i18n::history_dialog_checking(self.lang),
+                    &self.fmt_ui_title,
+                    dialog.title_rect,
+                    &b.text_primary,
+                );
+                self.draw_text(
+                    ctx,
+                    i18n::history_dialog_checking_hint(self.lang),
+                    &self.fmt_wrap_sm,
+                    RectF::new(
+                        dialog.subtitle_rect.left,
+                        dialog.subtitle_rect.top + 6.0,
+                        dialog.subtitle_rect.right,
+                        dialog.summary_rect.bottom,
+                    ),
+                    &b.text_secondary,
+                );
+                self.draw_history_button(
+                    ctx,
+                    b,
+                    dialog.cancel_btn,
+                    i18n::history_dialog_stop_waiting(self.lang),
+                    false,
+                    hover == Some(HitTarget::HistoryCancelDialog),
+                    true,
+                );
+            }
+            HistoryDialogKind::Restore => {
+                let Some(plan) = &ui.restore_plan else { return };
+                let undo = plan.is_undo_of_restore();
+                let noop = plan.is_noop();
+                let selected = !plan.selected_paths.is_empty();
+                let (title, subtitle) = if noop {
+                    (
+                        i18n::history_restore_noop_title(self.lang).to_owned(),
+                        format!("{}  ·  {}", plan.target_title, plan.target_time),
+                    )
+                } else if selected {
+                    (
+                        i18n::history_restore_selected_title(self.lang).to_owned(),
+                        i18n::history_restore_selected_subtitle(
+                            self.lang,
+                            &plan.selected_paths,
+                            &plan.target_time,
+                        ),
+                    )
+                } else if undo {
+                    (
+                        i18n::history_restore_undo_title(self.lang).to_owned(),
+                        i18n::history_restore_dialog_target(
+                            self.lang,
+                            &plan.target_title,
+                            &plan.target_time,
+                        ),
+                    )
+                } else {
+                    (
+                        i18n::history_restore_dialog_title(self.lang).to_owned(),
+                        i18n::history_restore_dialog_target(
+                            self.lang,
+                            &plan.target_title,
+                            &plan.target_time,
+                        ),
+                    )
+                };
+                self.draw_text(
+                    ctx,
+                    &title,
+                    &self.fmt_ui_title,
+                    dialog.title_rect,
+                    &b.text_primary,
+                );
+                if noop {
+                    self.draw_text(
+                        ctx,
+                        &subtitle,
+                        &self.fmt_ui_bold,
+                        dialog.subtitle_rect,
+                        &b.text_secondary,
+                    );
+                    self.draw_text(
+                        ctx,
+                        i18n::history_restore_noop_hint(self.lang),
+                        &self.fmt_wrap_sm,
+                        RectF::new(
+                            dialog.summary_rect.left,
+                            dialog.summary_rect.top,
+                            dialog.summary_rect.right,
+                            dialog.summary_rect.bottom + 20.0,
+                        ),
+                        &b.text_secondary,
+                    );
+                    self.draw_history_button(
+                        ctx,
+                        b,
+                        dialog.cancel_btn,
+                        i18n::history_dialog_understood(self.lang),
+                        true,
+                        hover == Some(HitTarget::HistoryCancelDialog),
+                        true,
+                    );
+                    return;
+                }
+                self.draw_text(
+                    ctx,
+                    &clip_cols(&subtitle, 68),
+                    &self.fmt_ui_bold,
+                    dialog.subtitle_rect,
+                    &b.text_secondary,
+                );
+                let counts_line = format!(
+                    "{}  {}",
+                    i18n::history_restore_impact(self.lang),
+                    i18n::history_change_summary(self.lang, &plan.counts, true)
+                );
+                self.draw_text(
+                    ctx,
+                    &clip_cols(&counts_line, 68),
+                    &self.fmt_ui_bold,
+                    RectF::new(
+                        dialog.summary_rect.left,
+                        dialog.summary_rect.top,
+                        dialog.summary_rect.right,
+                        dialog.summary_rect.top + 18.0,
+                    ),
+                    &b.text_primary,
+                );
+                let safety = i18n::history_restore_safety_short(self.lang);
+                let space_text = match plan.available_bytes {
+                    Some(available) => match self.lang {
+                        crate::i18n::UiLang::Zh => format!(
+                            "空间：可用 {}，需要 {}",
+                            format_size(available),
+                            format_size(plan.required_bytes)
+                        ),
+                        crate::i18n::UiLang::En => format!(
+                            "Space: {} available, {} required",
+                            format_size(available),
+                            format_size(plan.required_bytes)
+                        ),
+                    },
+                    None => match self.lang {
+                        crate::i18n::UiLang::Zh => "空间：可用空间未知，只能另存".to_owned(),
+                        crate::i18n::UiLang::En => {
+                            "Space: free space unknown; save as only".to_owned()
+                        }
+                    },
+                };
+                let backup_text = match self.lang {
+                    crate::i18n::UiLang::Zh => format!("备份位置：{}", plan.backup_dir),
+                    crate::i18n::UiLang::En => format!("Backup: {}", plan.backup_dir),
+                };
+                let unknown_text = plan
+                    .unknown_paths
+                    .first()
+                    .map_or_else(String::new, |first| match self.lang {
+                        crate::i18n::UiLang::Zh => format!("未知内容无法保真，只能另存：{first}"),
+                        crate::i18n::UiLang::En => {
+                            format!("Unknown metadata cannot be preserved; save as only: {first}")
+                        }
+                    });
+                let unknown_count = match self.lang {
+                    crate::i18n::UiLang::Zh => {
+                        format!("未知内容 {} 项（只能另存） · ", plan.unknown_paths.len())
+                    }
+                    crate::i18n::UiLang::En => {
+                        format!(
+                            "{} unknown item(s), save-as only · ",
+                            plan.unknown_paths.len()
+                        )
+                    }
+                };
+                let hint = if unknown_text.is_empty() {
+                    format!("{unknown_count}{safety}\n{space_text} · {backup_text}")
+                } else {
+                    format!("{unknown_text}\n{space_text}\n{backup_text}")
+                };
+                self.draw_text(
+                    ctx,
+                    &hint,
+                    &self.fmt_wrap_sm,
+                    RectF::new(
+                        dialog.summary_rect.left,
+                        dialog.summary_rect.top + 18.0,
+                        dialog.summary_rect.right,
+                        dialog.summary_rect.bottom,
+                    ),
+                    &b.text_secondary,
+                );
+                self.draw_dialog_change_rows(
+                    ctx,
+                    b,
+                    dialog,
+                    &plan.rows,
+                    &dialog_change_count(plan.rows.len()),
+                );
+                let cancel_label = i18n::history_dialog_cancel(self.lang);
+                self.draw_history_button(
+                    ctx,
+                    b,
+                    dialog.cancel_btn,
+                    cancel_label,
+                    false,
+                    hover == Some(HitTarget::HistoryCancelDialog),
+                    true,
+                );
+                if let Some(alt) = dialog.alt_btn {
+                    self.draw_history_button(
+                        ctx,
+                        b,
+                        alt,
+                        i18n::history_save_copy_button(self.lang),
+                        false,
+                        hover == Some(HitTarget::HistorySaveAs),
+                        ui.busy.is_none(),
+                    );
+                }
+                let confirm_label = if selected {
+                    i18n::history_restore_selected_confirm(self.lang)
+                } else if undo {
+                    i18n::history_undo_button(self.lang)
+                } else {
+                    i18n::history_restore_confirm(self.lang)
+                };
+                self.draw_history_button(
+                    ctx,
+                    b,
+                    dialog.confirm_btn,
+                    confirm_label,
+                    true,
+                    hover == Some(HitTarget::HistoryConfirmRestore),
+                    plan.can_replace() && ui.busy.is_none(),
+                );
+            }
+            HistoryDialogKind::Merge => {
+                let Some(plan) = &ui.merge_plan else { return };
+                self.draw_text(
+                    ctx,
+                    i18n::history_merge_dialog_title(self.lang),
+                    &self.fmt_ui_title,
+                    dialog.title_rect,
+                    &b.text_primary,
+                );
+                let subtitle = i18n::history_merge_dialog_target(
+                    self.lang,
+                    &plan.other_title,
+                    &plan.current_title,
+                );
+                self.draw_text(
+                    ctx,
+                    &clip_cols(&subtitle, 64),
+                    &self.fmt_ui_bold,
+                    dialog.subtitle_rect,
+                    &b.text_secondary,
+                );
+                let counts_line = if plan.is_noop {
+                    i18n::history_merge_noop(self.lang).to_owned()
+                } else {
+                    format!(
+                        "{}  {}",
+                        i18n::history_restore_impact(self.lang),
+                        i18n::history_change_summary(self.lang, &plan.counts, true)
+                    )
+                };
+                self.draw_text(
+                    ctx,
+                    &clip_cols(&counts_line, 68),
+                    &self.fmt_ui_bold,
+                    RectF::new(
+                        dialog.summary_rect.left,
+                        dialog.summary_rect.top,
+                        dialog.summary_rect.right,
+                        dialog.summary_rect.top + 18.0,
+                    ),
+                    &b.text_primary,
+                );
+                let conflicts = plan.conflicts.len();
+                let hint = if plan.is_noop {
+                    i18n::history_merge_noop(self.lang).to_owned()
+                } else if conflicts > 0 {
+                    i18n::history_merge_conflict_warning(self.lang, conflicts)
+                } else {
+                    i18n::history_merge_clean_hint(self.lang).to_owned()
+                };
+                if !plan.is_noop {
+                    self.draw_text(
+                        ctx,
+                        &hint,
+                        &self.fmt_wrap_sm,
+                        RectF::new(
+                            dialog.summary_rect.left,
+                            dialog.summary_rect.top + 18.0,
+                            dialog.summary_rect.right,
+                            dialog.summary_rect.bottom,
+                        ),
+                        if conflicts > 0 {
+                            &b.status_warning
+                        } else {
+                            &b.text_secondary
+                        },
+                    );
+                }
+                self.draw_dialog_change_rows(ctx, b, dialog, &plan.rows, "changes");
+                self.draw_history_button(
+                    ctx,
+                    b,
+                    dialog.cancel_btn,
+                    if plan.is_noop {
+                        i18n::history_dialog_understood(self.lang)
+                    } else {
+                        i18n::history_dialog_cancel(self.lang)
+                    },
+                    false,
+                    hover == Some(HitTarget::HistoryCancelDialog),
+                    true,
+                );
+                if !plan.is_noop {
+                    if conflicts > 0 {
+                        self.draw_history_button(
+                            ctx,
+                            b,
+                            dialog.confirm_btn,
+                            i18n::history_merge_keep_current(self.lang),
+                            true,
+                            hover
+                                == Some(HitTarget::HistoryConfirmMerge {
+                                    policy: core_state::HistoryMergeChoice::KeepCurrent,
+                                }),
+                            true,
+                        );
+                        if let Some(alt) = dialog.alt_btn {
+                            self.draw_history_button(
+                                ctx,
+                                b,
+                                alt,
+                                i18n::history_merge_take_other(self.lang),
+                                false,
+                                hover == Some(HitTarget::HistoryConfirmDialogAlt),
+                                true,
+                            );
+                        }
+                    } else {
+                        self.draw_history_button(
+                            ctx,
+                            b,
+                            dialog.confirm_btn,
+                            i18n::history_merge_confirm(self.lang),
+                            true,
+                            hover
+                                == Some(HitTarget::HistoryConfirmMerge {
+                                    policy: core_state::HistoryMergeChoice::Clean,
+                                }),
+                            true,
+                        );
+                    }
+                }
+            }
+            HistoryDialogKind::Gc => {
+                let Some(plan) = &ui.gc_plan else { return };
+                self.draw_text(
+                    ctx,
+                    i18n::history_gc_dialog_title(self.lang),
+                    &self.fmt_ui_title,
+                    dialog.title_rect,
+                    &b.text_primary,
+                );
+                let noop = plan.is_noop();
+                let summary_text = if noop {
+                    i18n::history_gc_noop(self.lang).to_owned()
+                } else {
+                    i18n::history_gc_summary(
+                        self.lang,
+                        plan.snapshots,
+                        plan.blobs,
+                        &format_size(plan.reclaimable_bytes),
+                        plan.cleared_undo_links,
+                    )
+                };
+                self.draw_text(
+                    ctx,
+                    &summary_text,
+                    &self.fmt_wrap_sm,
+                    RectF::new(
+                        dialog.subtitle_rect.left,
+                        dialog.subtitle_rect.top,
+                        dialog.subtitle_rect.right,
+                        dialog.summary_rect.bottom,
+                    ),
+                    &b.text_primary,
+                );
+                if !noop {
+                    let safety_text = if plan.forget_undo_links {
+                        i18n::history_gc_safety_forget(self.lang)
+                    } else {
+                        i18n::history_gc_safety(self.lang)
+                    };
+                    self.draw_text(
+                        ctx,
+                        safety_text,
+                        &self.fmt_wrap_sm,
+                        RectF::new(
+                            dialog.summary_rect.left,
+                            dialog.summary_rect.bottom + 8.0,
+                            dialog.summary_rect.right,
+                            dialog.confirm_btn.top - 18.0,
+                        ),
+                        &b.text_secondary,
+                    );
+                }
+                if !noop {
+                    if let Some(alt) = dialog.alt_btn {
+                        self.draw_history_button(
+                            ctx,
+                            b,
+                            alt,
+                            i18n::history_gc_forget_toggle(self.lang, plan.forget_undo_links),
+                            false,
+                            hover == Some(HitTarget::HistoryToggleGcForgetLinks),
+                            true,
+                        );
+                    }
+                }
+                self.draw_history_button(
+                    ctx,
+                    b,
+                    dialog.cancel_btn,
+                    if noop {
+                        i18n::history_dialog_understood(self.lang)
+                    } else {
+                        i18n::history_dialog_cancel(self.lang)
+                    },
+                    noop,
+                    hover == Some(HitTarget::HistoryCancelDialog),
+                    true,
+                );
+                if !noop {
+                    let confirm_hover = hover == Some(HitTarget::HistoryConfirmGc);
+                    fill_rr(ctx, dialog.confirm_btn, Radii::SM, &b.status_danger);
+                    if confirm_hover {
+                        stroke_rr(ctx, dialog.confirm_btn, Radii::SM, &b.text_on_accent, 1.0);
+                    }
+                    self.draw_text(
+                        ctx,
+                        i18n::history_gc_confirm(self.lang),
+                        &self.fmt_ui_bold,
+                        RectF::new(
+                            dialog.confirm_btn.left + 4.0,
+                            dialog.confirm_btn.top + 1.0,
+                            dialog.confirm_btn.right - 4.0,
+                            dialog.confirm_btn.bottom - 1.0,
+                        ),
+                        &b.text_on_accent,
+                    );
+                }
+            }
+            HistoryDialogKind::Recovery => {
+                let Some(view) = &ui.recovery else { return };
+                self.draw_text(
+                    ctx,
+                    i18n::history_recovery_title(self.lang),
+                    &self.fmt_ui_title,
+                    dialog.title_rect,
+                    &b.text_primary,
+                );
+                let backup_line = i18n::history_recovery_backup(self.lang, &view.backup_dir);
+                self.draw_text(
+                    ctx,
+                    &clip_cols(&backup_line, 92),
+                    &self.fmt_ui_sm,
+                    dialog.subtitle_rect,
+                    &b.text_secondary,
+                );
+                let counts_line = i18n::history_recovery_counts(
+                    self.lang,
+                    view.changes.len(),
+                    view.ambiguous.len(),
+                    view.errors.len(),
+                );
+                self.draw_text(
+                    ctx,
+                    &counts_line,
+                    &self.fmt_ui_bold,
+                    RectF::new(
+                        dialog.summary_rect.left,
+                        dialog.summary_rect.top,
+                        dialog.summary_rect.right,
+                        dialog.summary_rect.top + 18.0,
+                    ),
+                    &b.text_primary,
+                );
+                self.draw_text(
+                    ctx,
+                    i18n::history_recovery_hint(self.lang),
+                    &self.fmt_wrap_sm,
+                    RectF::new(
+                        dialog.summary_rect.left,
+                        dialog.summary_rect.top + 18.0,
+                        dialog.summary_rect.right,
+                        dialog.summary_rect.bottom,
+                    ),
+                    &b.text_secondary,
+                );
+                self.draw_dialog_change_rows(ctx, b, dialog, &view.changes, "changes");
+                let detail = view
+                    .ambiguous
+                    .first()
+                    .or_else(|| view.errors.first())
+                    .cloned()
+                    .unwrap_or_default();
+                if !detail.is_empty() {
+                    self.draw_text(
+                        ctx,
+                        &clip_cols(&format!("• {detail}"), 94),
+                        &self.fmt_ui_sm,
+                        RectF::new(
+                            dialog.list.left + 8.0,
+                            dialog.list.bottom + 2.0,
+                            dialog.list.right - 8.0,
+                            dialog.confirm_btn.top - 4.0,
+                        ),
+                        &b.status_warning,
+                    );
+                }
+                let enabled = ui.busy.is_none();
+                self.draw_history_button(
+                    ctx,
+                    b,
+                    dialog.cancel_btn,
+                    i18n::history_recovery_export(self.lang),
+                    true,
+                    hover == Some(HitTarget::HistoryRecoveryExport),
+                    enabled,
+                );
+                if let Some(alt) = dialog.alt_btn {
+                    self.draw_history_button(
+                        ctx,
+                        b,
+                        alt,
+                        i18n::history_recovery_accept(self.lang),
+                        false,
+                        hover == Some(HitTarget::HistoryRecoveryAccept),
+                        enabled,
+                    );
+                }
+                self.draw_history_button(
+                    ctx,
+                    b,
+                    dialog.confirm_btn,
+                    i18n::history_recovery_retry(self.lang),
+                    false,
+                    hover == Some(HitTarget::HistoryRecoveryRetry),
+                    enabled,
+                );
+            }
+            HistoryDialogKind::Git => {
+                let Some(git) = ui.git.as_ref() else {
+                    return;
+                };
+                self.draw_text(
+                    ctx,
+                    i18n::history_git_dialog_title(self.lang),
+                    &self.fmt_ui_title,
+                    dialog.title_rect,
+                    &b.text_primary,
+                );
+                self.draw_text(
+                    ctx,
+                    &i18n::history_git_dialog_summary(self.lang, git),
+                    &self.fmt_ui_sm,
+                    dialog.subtitle_rect,
+                    &b.text_secondary,
+                );
+                self.draw_text(
+                    ctx,
+                    i18n::history_git_dialog_impact(self.lang),
+                    &self.fmt_wrap_sm,
+                    RectF::new(
+                        dialog.subtitle_rect.left,
+                        dialog.list.top,
+                        dialog.list.right,
+                        dialog.confirm_btn.top - 12.0,
+                    ),
+                    &b.text_secondary,
+                );
+                let enabled = ui.busy.is_none();
+                let can_stage = git.conflicted == 0 && git.unstaged + git.untracked > 0;
+                let can_unstage = git.conflicted == 0 && git.staged > 0;
+                self.draw_history_button(
+                    ctx,
+                    b,
+                    dialog.cancel_btn,
+                    i18n::history_dialog_cancel(self.lang),
+                    false,
+                    hover == Some(HitTarget::HistoryCancelDialog),
+                    enabled,
+                );
+                if let Some(alt) = dialog.alt_btn {
+                    self.draw_history_button(
+                        ctx,
+                        b,
+                        alt,
+                        i18n::history_git_unstage_all_button(self.lang),
+                        false,
+                        hover == Some(HitTarget::HistoryGitUnstageAll),
+                        enabled && can_unstage,
+                    );
+                }
+                self.draw_history_button(
+                    ctx,
+                    b,
+                    dialog.confirm_btn,
+                    i18n::history_git_stage_all_button(self.lang),
+                    true,
+                    hover == Some(HitTarget::HistoryGitStageAll),
+                    enabled && can_stage,
+                );
+            }
+        }
+    }
+
+    fn draw_dialog_change_rows(
+        &self,
+        ctx: &ID2D1DeviceContext,
+        b: &ThemeBrushes,
+        dialog: &HistoryDialogLayout,
+        rows: &[core_state::HistoryDiffRow],
+        _label: &str,
+    ) {
+        if rows.is_empty() {
+            return;
+        }
+        for (index, row_rect) in &dialog.rows {
+            let Some(row) = rows.get(*index) else {
+                continue;
+            };
+            let kind = row.kind.unwrap_or(HistoryDiffKind::Modified);
+            let color = diff_brush(b, kind);
+            let badge = RectF::new(
+                row_rect.left + 4.0,
+                row_rect.top + 5.0,
+                row_rect.left + 22.0,
+                row_rect.bottom - 5.0,
+            );
+            fill_rr(ctx, badge, Radii::XS, &b.surface_canvas);
+            self.draw_text(
+                ctx,
+                i18n::history_diff_letter(self.lang, kind),
+                &self.fmt_ui_center,
+                badge,
+                color,
+            );
+            let path_text = match (kind, &row.from_path) {
+                (HistoryDiffKind::Renamed, Some(from)) if from != &row.path => {
+                    format!("{from}  →  {}", row.path)
+                }
+                _ => row.path.clone(),
+            };
+            let size_w = 82.0;
+            let cols = (((row_rect.right - row_rect.left - 108.0) / 7.0).floor() as usize).max(8);
+            self.draw_text(
+                ctx,
+                &clip_cols(&path_text, cols),
+                &self.fmt_ui,
+                RectF::new(
+                    row_rect.left + 30.0,
+                    row_rect.top,
+                    row_rect.right - size_w,
+                    row_rect.bottom,
+                ),
+                &b.text_primary,
+            );
+            if !row.is_dir {
+                if let Some(size) = row.size_after.or(row.size_before) {
+                    self.draw_text_tnum(
+                        ctx,
+                        &format_size(size),
+                        &self.fmt_tnum_right,
+                        RectF::new(
+                            row_rect.right - size_w,
+                            row_rect.top,
+                            row_rect.right - 4.0,
+                            row_rect.bottom,
+                        ),
+                        &b.text_muted,
+                    );
+                }
+            }
+            draw_hline(
+                ctx,
+                row_rect.left + 4.0,
+                row_rect.right - 4.0,
+                row_rect.bottom,
+                &b.border_subtle,
+            );
+        }
+    }
+}
+
+fn dialog_change_count(n: usize) -> String {
+    n.to_string()
+}
+
+fn diff_brush(b: &ThemeBrushes, kind: HistoryDiffKind) -> &ID2D1SolidColorBrush {
+    match kind {
+        HistoryDiffKind::Added => &b.status_success,
+        HistoryDiffKind::Removed => &b.status_danger,
+        HistoryDiffKind::Modified => &b.status_warning,
+        HistoryDiffKind::Renamed => &b.accent_primary,
+    }
+}
+
+fn clip_cols(text: &str, max_cols: usize) -> String {
+    if max_cols < 2 {
+        return text.chars().take(max_cols).collect();
+    }
+    let mut used = 0usize;
+    let mut out = String::new();
+    for ch in text.chars() {
+        let width = if ch.is_ascii() { 1 } else { 2 };
+        if used + width > max_cols.saturating_sub(1) {
+            out.push('…');
+            return out;
+        }
+        out.push(ch);
+        used += width;
+    }
+    out
+}
+
+fn fill_circle(
+    ctx: &ID2D1DeviceContext,
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    brush: &ID2D1SolidColorBrush,
+) {
+    let ellipse = windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
+        point: D2D_POINT_2F { x: cx, y: cy },
+        radiusX: radius,
+        radiusY: radius,
+    };
+    // SAFETY: Called inside an active Direct2D draw frame.
+    unsafe { ctx.FillEllipse(&ellipse, brush) };
+}
+
+fn stroke_circle(
+    ctx: &ID2D1DeviceContext,
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    brush: &ID2D1SolidColorBrush,
+    width: f32,
+) {
+    let ellipse = windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
+        point: D2D_POINT_2F { x: cx, y: cy },
+        radiusX: radius,
+        radiusY: radius,
+    };
+    // SAFETY: Called inside an active Direct2D draw frame.
+    unsafe { ctx.DrawEllipse(&ellipse, brush, width, None) };
+}
+
+fn draw_curve(
+    ctx: &ID2D1DeviceContext,
+    start: (f32, f32),
+    end: (f32, f32),
+    brush: &ID2D1SolidColorBrush,
+    width: f32,
+) {
+    let dx = (end.0 - start.0).abs().max(24.0);
+    let c1 = (start.0 + dx * 0.45, start.1);
+    let c2 = (end.0 - dx * 0.45, end.1);
+    let mut previous = D2D_POINT_2F {
+        x: start.0,
+        y: start.1,
+    };
+    for step in 1..=18 {
+        let t = step as f32 / 18.0;
+        let mt = 1.0 - t;
+        let x = mt * mt * mt * start.0
+            + 3.0 * mt * mt * t * c1.0
+            + 3.0 * mt * t * t * c2.0
+            + t * t * t * end.0;
+        let y = mt * mt * mt * start.1
+            + 3.0 * mt * mt * t * c1.1
+            + 3.0 * mt * t * t * c2.1
+            + t * t * t * end.1;
+        let current = D2D_POINT_2F { x, y };
+        // SAFETY: Called inside an active Direct2D draw frame.
+        unsafe { ctx.DrawLine(previous, current, brush, width, None) };
+        previous = current;
+    }
+}
+
 fn file_accent_brush<'a>(b: &'a ThemeBrushes, ext: &str) -> &'a ID2D1SolidColorBrush {
     match ext.to_ascii_lowercase().as_str() {
         "rs" | "py" | "ts" | "tsx" | "js" | "json" | "toml" | "yaml" | "yml" | "md" => &b.icon_code,
@@ -2391,6 +4837,36 @@ fn make_fmt(
         fmt.SetTextAlignment(align)?;
         fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
         fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+    }
+    Ok(fmt)
+}
+
+fn make_wrap_fmt(
+    factory: &IDWriteFactory,
+    family: &str,
+    size: f32,
+    weight: windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT,
+    align: windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT,
+) -> Result<IDWriteTextFormat, PaintError> {
+    let fam = HSTRING::from(family);
+    let locale = HSTRING::from("");
+    // SAFETY: Valid NUL-terminated `HSTRING`s.
+    let fmt = unsafe {
+        factory.CreateTextFormat(
+            &fam,
+            None,
+            weight,
+            DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL,
+            size,
+            &locale,
+        )
+    }?;
+    // SAFETY: Standard DirectWrite layout settings for explanatory paragraphs.
+    unsafe {
+        fmt.SetTextAlignment(align)?;
+        fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
+        fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)?;
     }
     Ok(fmt)
 }

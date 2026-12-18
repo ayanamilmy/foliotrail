@@ -405,6 +405,23 @@ pub fn query_file_id_sync(path: &VfsPath) -> Result<FileId, WinOsError> {
     Ok(FileId::new(u64::from(info.dwVolumeSerialNumber), index))
 }
 
+/// Stable identity for a native local path (volume serial + NTFS file index), opened metadata-only
+/// with reparse-point semantics so cloud placeholders are never hydrated.
+pub fn query_path_file_identity_sync(path: &std::path::Path) -> Option<String> {
+    let raw = path.to_string_lossy();
+    let vfs = VfsPath::from_raw(&raw);
+    let id = query_file_id_sync(&vfs).ok()?;
+    id.is_valid()
+        .then(|| format!("{}:{}", id.volume, id.object_id))
+}
+
+/// Available bytes for a local native path (free to the calling user, same as Explorer's value).
+pub fn query_path_free_space_sync(path: &std::path::Path) -> Option<u64> {
+    let raw = path.to_string_lossy();
+    let vfs = VfsPath::from_raw(&raw);
+    query_volume_space_sync(&vfs).map(|(free, _)| free)
+}
+
 /// Renames a path using extended-length Win32 paths.
 ///
 /// On `ERROR_SHARING_VIOLATION` or `ERROR_LOCK_VIOLATION`, automatically invokes the Windows

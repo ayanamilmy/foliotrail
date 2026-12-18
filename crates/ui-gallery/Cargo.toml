@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 app-win = { path = "../app-win" }
+core-history.workspace = true
 core-model.workspace = true
 core-state.workspace = true
 ui-tokens.workspace = true

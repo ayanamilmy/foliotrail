@@ -17,6 +17,16 @@ use core_model::{
 };
 use ui_tokens::{ChromeMetrics, RowDensity, ThemeMode};
 
+mod history;
+pub use history::{
+    HistoryBranchKind, HistoryBranchView, HistoryBusy, HistoryChangeCounts, HistoryCompareSide,
+    HistoryDiffKind, HistoryDiffRow, HistoryFileRow, HistoryGcPlanView, HistoryGitCommitView,
+    HistoryGitSummary, HistoryMergeChoice, HistoryMergePlanView, HistoryMode, HistoryNoteKind,
+    HistoryNoteView, HistoryOverview, HistoryRecoveryView, HistoryRestorePlanView,
+    HistoryScrollArea, HistoryStalePreview, HistoryStorageView, HistoryTutorialState,
+    HistoryTutorialStep, HistoryUiState,
+};
+
 /// Drag initiation threshold in logical pixels (DIPs).
 pub const DRAG_THRESHOLD_PX: f32 = 5.0;
 
@@ -476,6 +486,118 @@ pub enum Action {
     CreateNewFolder(PaneId),
     RequestUndo,
     RequestRedo,
+    OpenHistory,
+    CloseHistory,
+    HistoryOverviewLoaded(Box<HistoryOverview>),
+    HistoryGitProbeFinished {
+        summary: Option<Box<HistoryGitSummary>>,
+        error: Option<String>,
+    },
+    HistoryLoadFailed(String),
+    SetHistoryMode(HistoryMode),
+    HistorySelectNote(u64),
+    HistoryPreviewLoaded {
+        snapshot_id: u64,
+        folder: String,
+        token: u64,
+        rows: Vec<HistoryFileRow>,
+        total_files: u64,
+        total_bytes: u64,
+    },
+    HistoryPreviewFailed {
+        token: u64,
+        message: String,
+    },
+    HistoryOpenFolder(String),
+    HistoryPreviewParent,
+    HistoryCompareWithCurrent,
+    HistoryCompareStep {
+        side: HistoryCompareSide,
+        delta: i32,
+    },
+    HistoryCompareSwap,
+    HistoryCompareLoaded {
+        token: u64,
+        from: u64,
+        to: u64,
+        rows: Vec<HistoryDiffRow>,
+        counts: HistoryChangeCounts,
+    },
+    HistoryCompareFailed {
+        token: u64,
+        message: String,
+    },
+    HistoryRequestRestore {
+        target: u64,
+    },
+    HistoryRequestRestorePath {
+        target: u64,
+        path: String,
+    },
+    HistoryTogglePin {
+        snapshot_id: u64,
+    },
+    HistoryReturnToNow,
+    HistoryOpenGitActions,
+    HistoryGitStageAll,
+    HistoryGitUnstageAll,
+    HistoryGraphZoom {
+        delta: f32,
+    },
+    HistoryGraphPan {
+        dx: f32,
+        dy: f32,
+    },
+    HistoryGraphFit,
+    HistoryGraphToggleFold,
+    HistoryGraphLocateCurrent,
+    HistoryGraphSelectNeighbor {
+        delta: i64,
+    },
+    HistoryTutorialStart,
+    HistoryTutorialAdvance,
+    HistoryTutorialBack,
+    HistoryTutorialReset,
+    HistoryTutorialExit,
+    HistoryPinStateUpdated {
+        snapshot_id: u64,
+        pinned: bool,
+    },
+    HistoryRestorePlanReady(Box<HistoryRestorePlanView>),
+    HistoryConfirmRestore,
+    HistorySaveAs,
+    HistoryRequestUndo {
+        target: u64,
+    },
+    HistoryRequestCreatePoint,
+    HistoryRequestMerge {
+        other: u64,
+    },
+    HistoryMergePlanReady(Box<HistoryMergePlanView>),
+    HistoryConfirmMerge {
+        policy: HistoryMergeChoice,
+    },
+    HistoryRequestGc,
+    HistoryToggleGcForgetLinks,
+    HistoryGcPlanReady(Box<HistoryGcPlanView>),
+    HistoryConfirmGc,
+    HistoryCancelDialog,
+    HistoryPreviewFolderTyped(char),
+    HistoryOperationFinished {
+        level: ToastLevel,
+        message: String,
+    },
+    HistoryStalePreview(Box<HistoryStalePreview>),
+    HistoryRecoveryViewLoaded(Box<HistoryRecoveryView>),
+    HistoryRecoveryRetry,
+    HistoryRecoveryAccept,
+    HistoryRecoveryExport,
+    HistoryScrollBy {
+        area: HistoryScrollArea,
+        delta_px: f32,
+        viewport_height_px: f32,
+        content_height_px: f32,
+    },
     OpenProperties(PaneId),
     SetPreviewSnippet(Option<PreviewSnippet>),
     ShellCommands {
@@ -655,6 +777,56 @@ pub enum Effect {
         source_pane: PaneId,
         paths: Vec<VfsPath>,
     },
+    HistoryLoadOverview,
+    HistoryGitProbe,
+    HistoryGitStageAll,
+    HistoryGitUnstageAll,
+    HistoryLoadPreview {
+        snapshot_id: u64,
+        folder: String,
+        token: u64,
+    },
+    HistoryLoadCompare {
+        token: u64,
+        from: u64,
+        to: u64,
+    },
+    HistoryPlanRestore {
+        target: u64,
+    },
+    HistoryPlanRestorePath {
+        target: u64,
+        path: String,
+    },
+    HistoryTogglePin {
+        snapshot_id: u64,
+        pinned: bool,
+    },
+    HistoryRestore {
+        target: u64,
+        plan_token: String,
+    },
+    HistorySaveAs {
+        target: u64,
+    },
+    HistoryCreateRestorePoint,
+    HistoryPlanMerge {
+        other: u64,
+    },
+    HistoryMerge {
+        other: u64,
+        policy: HistoryMergeChoice,
+        plan_token: String,
+    },
+    HistoryPlanGc {
+        forget_undo_links: bool,
+    },
+    HistoryGc {
+        forget_undo_links: bool,
+    },
+    HistoryRetryRecovery,
+    HistoryAcceptRecovery,
+    HistoryExportRecovery,
     SyncNativeTheme(ThemeMode),
     InvalidateUi,
 }
@@ -684,6 +856,7 @@ pub struct AppState {
     pub command_palette: Option<CommandPaletteState>,
     pub transfer_jobs: Vec<TransferJobSummary>,
     pub transfer_drawer_open: bool,
+    pub history: Option<HistoryUiState>,
     shell_commands: Vec<(VfsPath, String)>,
     pending_delete: Option<(PaneId, Vec<VfsPath>)>,
     closed_tabs: Vec<(PaneId, VfsPath)>,
@@ -750,6 +923,7 @@ impl AppState {
             command_palette: None,
             transfer_jobs: Vec::new(),
             transfer_drawer_open: false,
+            history: None,
             shell_commands: Vec::new(),
             pending_delete: None,
             closed_tabs: Vec::new(),
@@ -818,6 +992,9 @@ impl AppState {
 
     /// Pure deterministic transition function.
     pub fn dispatch(&mut self, action: Action) -> Vec<Effect> {
+        if history::is_history_action(&action) {
+            return self.dispatch_history_action(action);
+        }
         let mut effects = Vec::new();
         let cmp = self.name_cmp;
         let pending = self.pending_delete.take();
@@ -2057,6 +2234,65 @@ impl AppState {
                 self.focus = FocusTarget::FileList(self.active_pane);
                 effects.push(Effect::InvalidateUi);
             }
+
+            // Every history-screen action was already routed to `dispatch_history_action`
+            // before this match; these empty arms keep the main reducer exhaustive.
+            Action::OpenHistory
+            | Action::CloseHistory
+            | Action::HistoryOverviewLoaded(_)
+            | Action::HistoryGitProbeFinished { .. }
+            | Action::HistoryOpenGitActions
+            | Action::HistoryGitStageAll
+            | Action::HistoryGitUnstageAll
+            | Action::HistoryGraphZoom { .. }
+            | Action::HistoryGraphPan { .. }
+            | Action::HistoryGraphFit
+            | Action::HistoryGraphToggleFold
+            | Action::HistoryGraphLocateCurrent
+            | Action::HistoryGraphSelectNeighbor { .. }
+            | Action::HistoryTutorialStart
+            | Action::HistoryTutorialAdvance
+            | Action::HistoryTutorialBack
+            | Action::HistoryTutorialReset
+            | Action::HistoryTutorialExit
+            | Action::HistoryLoadFailed(_)
+            | Action::SetHistoryMode(_)
+            | Action::HistorySelectNote(_)
+            | Action::HistoryPreviewLoaded { .. }
+            | Action::HistoryPreviewFailed { .. }
+            | Action::HistoryOpenFolder(_)
+            | Action::HistoryPreviewParent
+            | Action::HistoryCompareWithCurrent
+            | Action::HistoryCompareStep { .. }
+            | Action::HistoryCompareSwap
+            | Action::HistoryCompareLoaded { .. }
+            | Action::HistoryCompareFailed { .. }
+            | Action::HistoryRequestRestore { .. }
+            | Action::HistoryRequestRestorePath { .. }
+            | Action::HistoryTogglePin { .. }
+            | Action::HistoryReturnToNow
+            | Action::HistoryPinStateUpdated { .. }
+            | Action::HistoryRestorePlanReady(_)
+            | Action::HistoryConfirmRestore
+            | Action::HistorySaveAs
+            | Action::HistoryRequestUndo { .. }
+            | Action::HistoryRequestCreatePoint
+            | Action::HistoryRequestMerge { .. }
+            | Action::HistoryMergePlanReady(_)
+            | Action::HistoryConfirmMerge { .. }
+            | Action::HistoryRequestGc
+            | Action::HistoryToggleGcForgetLinks
+            | Action::HistoryGcPlanReady(_)
+            | Action::HistoryConfirmGc
+            | Action::HistoryCancelDialog
+            | Action::HistoryPreviewFolderTyped(_)
+            | Action::HistoryOperationFinished { .. }
+            | Action::HistoryStalePreview(_)
+            | Action::HistoryRecoveryViewLoaded(_)
+            | Action::HistoryRecoveryRetry
+            | Action::HistoryRecoveryAccept
+            | Action::HistoryRecoveryExport
+            | Action::HistoryScrollBy { .. } => {}
         }
 
         effects
@@ -2096,6 +2332,7 @@ impl AppState {
             command_palette: self.command_palette.clone(),
             transfer_jobs: self.transfer_jobs.clone(),
             transfer_drawer_open: self.transfer_drawer_open,
+            history: self.history.clone(),
             is_dragging: matches!(self.drag, DragState::Active { .. }),
         }
     }
@@ -2345,6 +2582,7 @@ pub struct ViewModel {
     pub command_palette: Option<CommandPaletteState>,
     pub transfer_jobs: Vec<TransferJobSummary>,
     pub transfer_drawer_open: bool,
+    pub history: Option<HistoryUiState>,
     pub is_dragging: bool,
 }
 
@@ -2939,3 +3177,6 @@ mod tests {
             .contains(&Effect::RedoLastOp));
     }
 }
+
+#[cfg(test)]
+mod history_tests;
