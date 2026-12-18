@@ -155,6 +155,7 @@ mod win_main {
 
     struct AppController {
         hwnd: HWND,
+        clipboard_seq: Option<u32>,
         state: AppState,
         renderer: Option<D2DRenderer>,
         runtime: Runtime,
@@ -224,6 +225,7 @@ mod win_main {
             Ok((
                 Self {
                     hwnd: HWND::default(),
+                    clipboard_seq: None,
                     state,
                     renderer: None,
                     runtime,
@@ -543,7 +545,19 @@ mod win_main {
             self.invalidate_view_cache();
             let had_toast = self.state.toast.clone();
             let query_menu = matches!(action, Action::OpenContextMenu { row: Some(_), .. });
+            let export = matches!(action, Action::CopySelection(_) | Action::CutSelection(_));
             let effects = self.state.dispatch(action);
+            if export {
+                if let Some(files) = &self.state.clipboard {
+                    self.clipboard_seq = os_win::drop_files::export_files(self.hwnd, &files.paths);
+                    if self.clipboard_seq.is_none() {
+                        self.state.dispatch(Action::ShowToast {
+                            level: ToastLevel::Error,
+                            text: "System clipboard unavailable. Internal paste only.".into(),
+                        });
+                    }
+                }
+            }
             if query_menu {
                 if let Some(path) = self.state.menu_path() {
                     let tx = self.action_tx.clone();
@@ -1545,6 +1559,14 @@ mod win_main {
         (left, right, smoke_exit_ms)
     }
 
+    fn sidebar_shortcut(ctrl: bool, shift: bool, vk: u16) -> bool {
+        ctrl && !shift && vk == u16::from(b'B')
+    }
+    #[test]
+    fn zip_chord_does_not_toggle_sidebar() {
+        assert!(!sidebar_shortcut(true, true, 66));
+        assert!(sidebar_shortcut(true, false, 66));
+    }
     fn key_down(vk: u16) -> bool {
         // SAFETY: Synchronous modifier state query matching current input message.
         (unsafe { GetKeyState(i32::from(vk)) } & (1i16 << 15)) != 0
@@ -2228,7 +2250,7 @@ mod win_main {
                     ctrl.dispatch_action(Action::OpenCommandPalette { backend_label });
                 } else if ctrl_key && vk == u16::from(b'F') {
                     ctrl.dispatch_action(Action::FocusFilterInput(pane));
-                } else if ctrl_key && vk == u16::from(b'B') {
+                } else if sidebar_shortcut(ctrl_key, shift_key, vk) {
                     ctrl.dispatch_action(Action::ToggleSidebar);
                 } else if ctrl_key && (vk == VK_OEM_5.0 || vk == u16::from(b'D')) {
                     ctrl.dispatch_action(Action::ToggleDualPane);
@@ -2264,7 +2286,12 @@ mod win_main {
                 } else if ctrl_key && vk == u16::from(b'X') {
                     ctrl.dispatch_action(Action::CutSelection(pane));
                 } else if ctrl_key && vk == u16::from(b'V') {
-                    if shift_key || ctrl.state.clipboard.is_none() {
+                    if shift_key
+                        || ctrl.state.clipboard.is_none()
+                        || ctrl
+                            .clipboard_seq
+                            .is_some_and(|s| s != os_win::drop_files::sequence())
+                    {
                         if let Some(destination) =
                             ctrl.state.pane(pane).active().map(|t| t.path.clone())
                         {

@@ -72,3 +72,79 @@ pub fn clipboard_files() -> Option<Vec<VfsPath>> {
         paths(HDROP(GetClipboardData(15).ok()?.0))
     }
 }
+
+fn drop_payload(items: &[VfsPath]) -> Option<Vec<u16>> {
+    if !(1..=10000).contains(&items.len()) {
+        return None;
+    }
+    // DROPFILES with pFiles = sizeof(DROPFILES), fWide = TRUE.
+    let mut buf = vec![20, 0, 0, 0, 0, 0, 0, 0, 1, 0];
+    for item in items {
+        let name = item.to_platform_display(true);
+        if item.is_virtual()
+            || !std::path::Path::new(&name).is_absolute()
+            || name.contains('\0')
+            || name.starts_with(r"\\.\")
+            || name.starts_with(r"\\?\")
+        {
+            return None;
+        }
+        let n = name.encode_utf16().count();
+        if n > 32767 || buf.len() + n > 2_000_000 {
+            return None;
+        }
+        buf.extend(name.encode_utf16());
+        buf.push(0);
+    }
+    buf.push(0);
+    Some(buf)
+}
+struct Block(windows::Win32::Foundation::HGLOBAL);
+impl Drop for Block {
+    fn drop(&mut self) {
+        // SAFETY: this guard only owns allocations not transferred to the clipboard.
+        unsafe {
+            let _ = windows::Win32::Foundation::GlobalFree(self.0);
+        }
+    }
+}
+pub fn sequence() -> u32 {
+    // SAFETY: no inputs or retained resources.
+    unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() }
+}
+pub fn export_files(hwnd: HWND, items: &[VfsPath]) -> Option<u32> {
+    use windows::Win32::{
+        Foundation::HANDLE,
+        System::{
+            DataExchange::{EmptyClipboard, SetClipboardData},
+            Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE},
+        },
+    };
+    let buf = drop_payload(items)?;
+    // SAFETY: allocation matches all code units, locked until copied. After
+    // SetClipboardData succeeds Windows owns the unlocked block.
+    unsafe {
+        let mem = Block(GlobalAlloc(GMEM_MOVEABLE, buf.len() * 2).ok()?);
+        let ptr = GlobalLock(mem.0);
+        if ptr.is_null() {
+            return None;
+        }
+        std::ptr::copy_nonoverlapping(buf.as_ptr(), ptr.cast(), buf.len());
+        let _ = GlobalUnlock(mem.0);
+        OpenClipboard(hwnd).ok()?;
+        let _guard = Clipboard;
+        EmptyClipboard().ok()?;
+        SetClipboardData(15, HANDLE(mem.0 .0)).ok()?;
+        std::mem::forget(mem);
+        Some(sequence())
+    }
+}
+#[test]
+fn unicode_drop_list() {
+    let name = r"C:\临时\字😀.txt";
+    let buf = drop_payload(&[VfsPath::from_raw(name)]).unwrap_or_default();
+    assert_eq!(buf[0], 20);
+    assert_eq!(&buf[buf.len() - 2..], &[0, 0]);
+    assert_eq!(String::from_utf16_lossy(&buf[10..buf.len() - 2]), name);
+    assert!(drop_payload(&[]).is_none());
+}
