@@ -98,3 +98,36 @@ pub fn rename_owned(from: &Path, to: &Path, expected: FileId) -> io::Result<()> 
     }
     Ok(())
 }
+
+/// Read the NTFS change number for a selected file, never a volume-wide scan.
+/// Unsupported providers and unfamiliar record formats force a full rehash.
+pub fn file_usn(path: &Path) -> Option<i64> {
+    use windows::Win32::System::{Ioctl::FSCTL_READ_FILE_USN_DATA, IO::DeviceIoControl};
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .open(path)
+        .ok()?;
+    let mut buf = [0u8; 4096];
+    let mut used = 0;
+    // SAFETY: synchronous call on a live file, no input or OVERLAPPED,
+    // output buffer and byte count are valid until completion.
+    unsafe {
+        DeviceIoControl(
+            HANDLE(file.as_raw_handle()),
+            FSCTL_READ_FILE_USN_DATA,
+            None,
+            0,
+            Some(buf.as_mut_ptr().cast()),
+            buf.len() as u32,
+            Some(&mut used),
+            None,
+        )
+    }
+    .ok()?;
+    if used < 60 || u16::from_le_bytes([buf[4], buf[5]]) != 2 {
+        return None;
+    }
+    let value = i64::from_le_bytes(buf[24..32].try_into().ok()?);
+    (value > 0).then_some(value)
+}

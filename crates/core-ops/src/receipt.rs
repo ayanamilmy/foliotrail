@@ -14,6 +14,8 @@ pub(super) struct Node {
     born: Option<SystemTime>,
     modified: SystemTime,
     pub(super) digest: Option<[u8; 32]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) usn: Option<i64>,
 }
 pub(super) type Manifest = BTreeMap<String, Node>;
 
@@ -94,6 +96,13 @@ pub(super) fn identity(p: &VfsPath) -> Result<FileId, OpsError> {
 }
 
 pub(super) fn snapshot(p: &VfsPath) -> Result<Manifest, OpsError> {
+    scan(p, None, false)
+}
+pub(super) fn scan(
+    p: &VfsPath,
+    prior: Option<&Manifest>,
+    indexed: bool,
+) -> Result<Manifest, OpsError> {
     check_path(p)?;
     let mut stack = vec![(p.clone(), String::new())];
     let mut nodes = BTreeMap::new();
@@ -108,6 +117,26 @@ pub(super) fn snapshot(p: &VfsPath) -> Result<Manifest, OpsError> {
         if !seen.insert(id) {
             return Err(unsafe_path(&path));
         }
+        let change_number = || {
+            #[cfg(windows)]
+            if indexed && m.is_file() {
+                return os_win::guarded::file_usn(&full);
+            }
+            #[cfg(not(windows))]
+            let _ = indexed;
+            None
+        };
+        let usn = change_number();
+        let cached = prior
+            .and_then(|tree| tree.get(&rel))
+            .filter(|old| {
+                usn.is_some()
+                    && old.usn == usn
+                    && old.id == id
+                    && old.born == m.created().ok()
+                    && Some(old.modified) == m.modified().ok()
+            })
+            .and_then(|old| old.digest);
         let digest = if m.is_dir() {
             for entry in fs::read_dir(&full)? {
                 let name = entry?
@@ -121,6 +150,8 @@ pub(super) fn snapshot(p: &VfsPath) -> Result<Manifest, OpsError> {
                 stack.push((next, format!("{rel}/{name}")));
             }
             None
+        } else if cached.is_some() {
+            cached
         } else {
             let mut hash = Sha256::new();
             let mut input = fs::File::open(&full)?;
@@ -132,6 +163,7 @@ pub(super) fn snapshot(p: &VfsPath) -> Result<Manifest, OpsError> {
             || identity(&path)? != id
             || end.modified()? != m.modified()?
             || end.len() != m.len()
+            || change_number() != usn
         {
             return Err(unsafe_path(&path));
         }
@@ -142,6 +174,7 @@ pub(super) fn snapshot(p: &VfsPath) -> Result<Manifest, OpsError> {
                 born: m.created().ok(),
                 modified: m.modified()?,
                 digest,
+                usn,
             },
         );
     }

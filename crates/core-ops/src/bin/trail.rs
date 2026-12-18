@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 use core_ops::{
     consolidate::{self, Inventory, Plan},
-    UndoJournal, WalEntry,
+    UndoJournal,
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -28,6 +28,11 @@ async fn main() -> Result<()> {
     };
     match (cmd.as_str(),rest){
         ("index",[output,root])=>save(output,&consolidate::index(root)?)?,
+        ("refresh",[output,old,root])=>{
+            let next=load::<Inventory>(old)?.refresh_at(root)?;
+            writeln!(io::stdout(),"{} NTFS change numbers",next.change_numbers())?;
+            save(output,&next)?;
+        },
         ("find",[term,files @ ..]) if !files.is_empty()=>{
             let q=term.to_lowercase();
             for f in files{
@@ -51,18 +56,18 @@ async fn main() -> Result<()> {
             if format!("{:x}",Sha256::digest(&bytes))!=*hash{return Err("review plan and confirm its SHA-256".into())}
             let plan:Plan=serde_json::from_slice(&bytes)?;
             let mut last=0;
-            let (item,reused)=plan.execute(prior.first().map(String::as_str),|stage,n|{
+            let reused=UndoJournal::local().merge(&plan,prior.first().map(String::as_str),|stage,n|{
                 if n==0||n-last>=16*1024*1024{
                     writeln!(io::stderr(),"checkpoint {stage} {n}/{}",plan.bytes)?;
                     last=n;
                 }
                 Ok(())
             }).await?;
-            UndoJournal::local().try_record(WalEntry::Copy{created:vec![item]})?;
+
             writeln!(io::stdout(),"verified, {reused} prefix bytes reused")?;
         },
         ("verify",[file])=>{load::<Plan>(file)?.verify()?;writeln!(io::stdout(),"verified")?;}
-        _=>return Err("index OUT ROOT | find TERM INDEX... | audit OLD BACKUP | plan OUT NEW_DIR SOURCE... | apply PLAN SHA256 [CHECKPOINT] | verify PLAN".into())
+        _=>return Err("index OUT ROOT | refresh OUT OLD ROOT | find TERM INDEX... | audit OLD BACKUP | plan OUT NEW_DIR SOURCE... | apply PLAN SHA256 [CHECKPOINT] | verify PLAN".into())
     }
     Ok(())
 }

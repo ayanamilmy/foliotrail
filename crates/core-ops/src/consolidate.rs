@@ -22,7 +22,7 @@ pub struct Inventory {
 }
 pub fn index(root: &str) -> Result<Inventory> {
     let p = VfsPath::from_raw(root);
-    let tree = snapshot(&p)?;
+    let tree = receipt::scan(&p, None, true)?;
     if !tree.get("").is_some_and(|n| n.digest.is_none()) {
         return Err(refuse("select a directory"));
     }
@@ -142,6 +142,26 @@ pub fn plan(target: &str, roots: &[String]) -> Result<Plan> {
 }
 
 impl Inventory {
+    pub fn refresh_at(&self, root: &str) -> Result<Self> {
+        let path = VfsPath::from_raw(root);
+        receipt::check_path(&path)?;
+        let id = identity(&path)?;
+        if self.tree.get("").map(|n| n.id) != Some(id) {
+            return Err(refuse("volume or directory identity changed"));
+        }
+        let tree = receipt::scan(&path, Some(&self.tree), true)?;
+        if tree.get("").map(|n| n.id) != Some(id) {
+            return Err(refuse("root changed while indexing"));
+        }
+        Ok(Self {
+            root: path.to_string(),
+            tree,
+        })
+    }
+    pub fn change_numbers(&self) -> usize {
+        self.tree.values().filter(|n| n.usn.is_some()).count()
+    }
+
     pub fn names(&self) -> impl Iterator<Item = &str> {
         self.tree.keys().map(String::as_str)
     }

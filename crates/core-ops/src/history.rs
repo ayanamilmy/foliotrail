@@ -400,6 +400,31 @@ impl UndoJournal {
 }
 
 impl UndoJournal {
+    pub async fn merge(
+        &self,
+        plan: &super::consolidate::Plan,
+        prior: Option<&str>,
+        notify: impl FnMut(&super::VfsPath, u64) -> Result<(), OpsError>,
+    ) -> Result<u64, OpsError> {
+        let roots = plan
+            .sources
+            .iter()
+            .map(|s| s.root.as_str())
+            .collect::<Vec<_>>();
+        let id = self.begin_transfer(format!("Merge {roots:?} -> {}", plan.target))?;
+        match plan.execute(prior, notify).await {
+            Ok((item, bytes)) => {
+                self.finish_transfer(
+                    &id,
+                    Ok(WalEntry::Copy {
+                        created: vec![item],
+                    }),
+                )?;
+                Ok(bytes)
+            }
+            Err(e) => self.finish_transfer(&id, Err(e)).map(|_| 0),
+        }
+    }
     fn begin_transfer(&self, description: String) -> Result<String, OpsError> {
         let id = uuid::Uuid::new_v4().to_string();
         let mut h = self.0.lock().map_err(failure)?;
