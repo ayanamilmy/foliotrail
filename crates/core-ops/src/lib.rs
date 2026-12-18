@@ -15,6 +15,7 @@ use std::time::Instant;
 use core_model::{FileId, VfsPath};
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
+pub mod consolidate;
 pub mod queue;
 mod receipt;
 pub use receipt::Created;

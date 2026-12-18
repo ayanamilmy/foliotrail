@@ -9,13 +9,13 @@ use std::{
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-struct Node {
-    id: FileId,
+pub(super) struct Node {
+    pub(super) id: FileId,
     born: Option<SystemTime>,
     modified: SystemTime,
-    digest: Option<[u8; 32]>,
+    pub(super) digest: Option<[u8; 32]>,
 }
-type Manifest = BTreeMap<String, Node>;
+pub(super) type Manifest = BTreeMap<String, Node>;
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Created {
@@ -31,7 +31,7 @@ fn unsafe_path(p: &VfsPath) -> OpsError {
     OpsError::Unsafe(format!("identity, content or children changed: {p}"))
 }
 
-fn native(p: &VfsPath) -> Result<PathBuf, OpsError> {
+pub(super) fn native(p: &VfsPath) -> Result<PathBuf, OpsError> {
     #[cfg(windows)]
     let path =
         PathBuf::from(os_win::path::to_extended_win32_path(p).ok_or_else(|| unsafe_path(p))?);
@@ -85,7 +85,7 @@ pub(super) fn check_destination(source: &VfsPath, dest: &VfsPath) -> Result<(), 
     }
     Ok(())
 }
-fn identity(p: &VfsPath) -> Result<FileId, OpsError> {
+pub(super) fn identity(p: &VfsPath) -> Result<FileId, OpsError> {
     let id = query_file_id_platform(p)?;
     if id.object_id == 0 {
         return Err(unsafe_path(p));
@@ -93,7 +93,7 @@ fn identity(p: &VfsPath) -> Result<FileId, OpsError> {
     Ok(id)
 }
 
-fn snapshot(p: &VfsPath) -> Result<Manifest, OpsError> {
+pub(super) fn snapshot(p: &VfsPath) -> Result<Manifest, OpsError> {
     check_path(p)?;
     let mut stack = vec![(p.clone(), String::new())];
     let mut nodes = BTreeMap::new();
@@ -159,7 +159,7 @@ impl Created {
     pub fn path(&self) -> &VfsPath {
         &self.path
     }
-    fn capture(path: VfsPath, tree: Manifest) -> Result<Self, OpsError> {
+    pub(super) fn capture(path: VfsPath, tree: Manifest) -> Result<Self, OpsError> {
         let parent = path.parent().ok_or_else(|| unsafe_path(&path))?;
         let saved = parent.join(&format!(".foliotrail-undo-{}", uuid::Uuid::new_v4()));
         Ok(Self {
