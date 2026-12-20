@@ -2,6 +2,10 @@
 
 # FolioTrail
 
+开源双栏文件管理器，支持 Windows 和 macOS。
+
+[版本记录](CHANGELOG.md) · [路线图](ROADMAP.md) · [参与测试](CONTRIBUTING.md) · [私密报告漏洞](SECURITY.md)
+
 **两边各 1,000 个文件，连总大小都一样。备份齐了吗？**
 
 [English](README.md) · [下载离线样本](docs/demo/FolioTrail-Demo.zip?raw=1) · [桌面测试版](https://github.com/ayanamilmy/foliotrail/releases)
@@ -14,9 +18,15 @@ FolioTrail 是一款用 Rust 构建的开源双栏文件管理器。这组样本
 
 **先试一下，不用安装。** 解压[离线样本](docs/demo/FolioTrail-Demo.zip?raw=1)，用桌面浏览器打开 `index.html`。点击「改名或移位」查看去向，或选择压缩包里的 `old` 和 `backup` 重新核对。[查看复现步骤和限制](docs/demo/README.md)。网页只读，内容匹配无法证明有独立备份，请保留原件。
 
-Windows alpha.5 新增双栏核对、合并到新目录和独立文件对话框助手。[验收进度](docs/acceptance/DIALOG_ASSISTANT_AND_COMPARE.md) · [功能清单](ACCEPTANCE.md)。已发布版本的功能以发布说明为准。
+**动手改一下结果。** 把 `old/report-0991.txt` 复制到 `backup`，改名为 `found.txt`。重新选择两边目录再核对，「未找到」从 10 变成 9，「改名或移位」多出刚刚补回的文件。
+
+### Windows · 网站只让选文件时，截图不用先存到桌面
 
 [看 15 秒实录](docs/assets/FolioTrail-Assistant-15s.mp4?raw=1) · 连接「打开」框后，填入剪贴板图片从 4 次点击减到 1 次。最后由你确认打开。
+
+助手会生成临时 PNG。视频从连接对话框后开始，录制环境为 Wine，使用本地测试窗口，未执行网络上传。[参与原生 Windows 验证](ROADMAP.md)。
+
+Windows alpha.5 新增双栏核对、合并到新目录和独立文件对话框助手。[验收进度](docs/acceptance/DIALOG_ASSISTANT_AND_COMPARE.md) · [功能清单](ACCEPTANCE.md)。已发布版本的功能以发布说明为准。
 
 <div align="center">
 

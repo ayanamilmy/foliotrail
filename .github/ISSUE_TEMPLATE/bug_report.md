@@ -23,4 +23,4 @@ A clear and concise description of what happened.
 What you expected to happen.
 
 ## Screenshots / Logs
-Attach screenshots or terminal output if available.
+Redact private paths and clipboard contents. Use synthetic files. [Report vulnerabilities privately](https://github.com/ayanamilmy/foliotrail/security/advisories/new).

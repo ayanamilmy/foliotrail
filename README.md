@@ -2,6 +2,10 @@
 
 # FolioTrail
 
+An open-source, dual-pane file manager for Windows and macOS.
+
+[Release guide](CHANGELOG.md) · [Roadmap](ROADMAP.md) · [Help test](CONTRIBUTING.md) · [Security](SECURITY.md)
+
 **1,000 files on each side. Exactly the same byte count. Is the backup complete?**
 
 [简体中文](README.zh-CN.md) · [Download the offline demo](docs/demo/FolioTrail-Demo.zip?raw=1) · [Desktop releases](https://github.com/ayanamilmy/foliotrail/releases)
@@ -14,9 +18,15 @@ FolioTrail is an open-source dual-pane file manager built in Rust. In this sampl
 
 **Try it without installing anything.** Extract the [offline demo](docs/demo/FolioTrail-Demo.zip?raw=1) and open `index.html` in a desktop browser. Click **Moved** to see where files went, or select the included `old` and `backup` folders to recompute. [Reproduction steps and limits](docs/demo/README.md). The page is read-only. Matching bytes cannot prove an independent backup. Keep the originals.
 
-Windows alpha.5 adds folder comparison, merging into a new directory and a floating file-dialog assistant. [Verification log](docs/acceptance/DIALOG_ASSISTANT_AND_COMPARE.md) · [Feature status](ACCEPTANCE.md). See release notes for features in published builds.
+**Try changing the result.** Copy `old/report-0991.txt` into `backup` as `found.txt`. Select both folders again and run Compare. Missing drops from 10 to 9 and the file appears under Moved.
+
+### Windows · Choose a screenshot without saving it to the desktop
 
 [Watch the 15-second demo](docs/assets/FolioTrail-Assistant-15s.mp4?raw=1) · After connecting an Open dialog, fill a clipboard image in one click instead of four. You confirm Open.
+
+The assistant writes a temporary PNG. The clip starts after connection and was recorded under Wine with a local dialog. No network upload was tested. [Help verify on Windows](ROADMAP.md).
+
+Windows alpha.5 adds folder comparison, merging into a new directory and a floating file-dialog assistant. [Verification log](docs/acceptance/DIALOG_ASSISTANT_AND_COMPARE.md) · [Feature status](ACCEPTANCE.md). See release notes for features in published builds.
 
 <div align="center">
 
