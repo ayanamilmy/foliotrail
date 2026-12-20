@@ -7,6 +7,8 @@
 //! - Read-only enumeration NEVER hydrates CfApi cloud placeholders or mutates `LastAccessTime`.
 
 #[cfg(windows)]
+pub mod dialog_assistant;
+#[cfg(windows)]
 pub mod drop_files;
 #[cfg(windows)]
 pub mod elevation;
@@ -14,6 +16,7 @@ pub mod elevation;
 pub mod guarded;
 pub mod ipc;
 pub mod path;
+pub mod temp_files;
 
 #[cfg(windows)]
 pub mod everything;
