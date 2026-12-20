@@ -404,6 +404,7 @@ fn fidelity_issue(
     kind: EntryKind,
     file_id: &Option<String>,
 ) -> Option<String> {
+    let _ = meta; // Used only by the Windows attribute fidelity check below.
     if kind == EntryKind::Symlink {
         return Some(
             "link/reparse-point metadata cannot be faithfully recreated by replace".into(),
