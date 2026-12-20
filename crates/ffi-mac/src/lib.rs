@@ -781,7 +781,11 @@ impl FtEngineCore {
                 | Effect::HistoryGc { .. }
                 | Effect::HistoryRetryRecovery
                 | Effect::HistoryAcceptRecovery
-                | Effect::HistoryExportRecovery => {}
+                | Effect::HistoryExportRecovery
+                // Windows-only compare/merge and dialog-assistant sheets are inert on macOS;
+                // the shared reducers and their tests still compile and run here.
+                | Effect::Compare(_)
+                | Effect::Assistant(_) => {}
             }
         }
 

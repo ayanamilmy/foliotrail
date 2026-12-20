@@ -2,7 +2,8 @@ use super::{create_dir_platform, query_file_id_platform, FileId, OpsError, VfsPa
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
-    fs, io,
+    fs,
+    io::{self, Read},
     path::PathBuf,
     sync::{Arc, Mutex},
     time::SystemTime,
@@ -49,7 +50,10 @@ fn plain(m: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        if m.file_attributes() & 0x400 != 0 {
+        // Never hash a reparse point and never hydrate a cloud placeholder.  The recall
+        // attributes are checked before a handle is opened so OneDrive/Files-On-Demand
+        // content cannot be downloaded as a side effect of planning or comparing.
+        if m.file_attributes() & (0x400 | 0x1000 | 0x40000 | 0x400000) != 0 {
             return false;
         }
     }
@@ -103,11 +107,24 @@ pub(super) fn scan(
     prior: Option<&Manifest>,
     indexed: bool,
 ) -> Result<Manifest, OpsError> {
+    scan_observed(p, prior, indexed, &mut |_| {}, &mut || false)
+}
+
+pub(super) fn scan_observed(
+    p: &VfsPath,
+    prior: Option<&Manifest>,
+    indexed: bool,
+    on_entry: &mut impl FnMut(&str),
+    cancelled: &mut impl FnMut() -> bool,
+) -> Result<Manifest, OpsError> {
     check_path(p)?;
     let mut stack = vec![(p.clone(), String::new())];
     let mut nodes = BTreeMap::new();
     let mut seen = std::collections::HashSet::new();
     while let Some((path, rel)) = stack.pop() {
+        if cancelled() {
+            return Err(OpsError::Cancelled);
+        }
         let full = native(&path)?;
         let m = fs::symlink_metadata(&full)?;
         if !plain(&m) {
@@ -139,6 +156,9 @@ pub(super) fn scan(
             .and_then(|old| old.digest);
         let digest = if m.is_dir() {
             for entry in fs::read_dir(&full)? {
+                if cancelled() {
+                    return Err(OpsError::Cancelled);
+                }
                 let name = entry?
                     .file_name()
                     .into_string()
@@ -155,7 +175,17 @@ pub(super) fn scan(
         } else {
             let mut hash = Sha256::new();
             let mut input = fs::File::open(&full)?;
-            io::copy(&mut input, &mut hash)?;
+            let mut buf = vec![0u8; 1024 * 1024];
+            loop {
+                if cancelled() {
+                    return Err(OpsError::Cancelled);
+                }
+                let n = input.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                hash.update(&buf[..n]);
+            }
             Some(hash.finalize().into())
         };
         let end = fs::symlink_metadata(&full)?;
@@ -168,7 +198,7 @@ pub(super) fn scan(
             return Err(unsafe_path(&path));
         }
         nodes.insert(
-            rel,
+            rel.clone(),
             Node {
                 id,
                 born: m.created().ok(),
@@ -177,6 +207,7 @@ pub(super) fn scan(
                 usn,
             },
         );
+        on_entry(&rel);
     }
     Ok(nodes)
 }

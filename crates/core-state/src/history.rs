@@ -568,10 +568,17 @@ impl AppState {
         let mut effects = Vec::new();
         match action {
             Action::OpenHistory => {
+                if self.compare.as_ref().is_some_and(|ui| ui.phase.is_busy()) {
+                    return effects;
+                }
                 let opening = self.history.is_none();
                 self.clear_transient_overlays();
                 self.pending_delete = None;
                 if opening {
+                    self.compare = None;
+                    let mut closed =
+                        self.dispatch(Action::Assistant(super::AssistantAction::Close));
+                    effects.append(&mut closed);
                     let ui = HistoryUiState {
                         busy: Some(HistoryBusy::Loading),
                         ..HistoryUiState::default()

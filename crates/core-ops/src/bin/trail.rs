@@ -45,6 +45,11 @@ async fn main() -> Result<()> {
             serde_json::to_writer_pretty(io::stdout(),&report)?;
             if report.values().any(|s|!s.starts_with("verified:")){return Err("unverified items".into())}
         },
+        ("compare",[source,target])=>{
+            let report=consolidate::compare(source,target)?;
+            serde_json::to_writer_pretty(io::stdout(),&report)?;
+            writeln!(io::stdout())?;
+        },
         ("plan",[file,target,roots @ ..])=>{
             let plan=consolidate::plan(target,roots)?;
             let free=plan.available().await?;
@@ -67,7 +72,7 @@ async fn main() -> Result<()> {
             writeln!(io::stdout(),"verified, {reused} prefix bytes reused")?;
         },
         ("verify",[file])=>{load::<Plan>(file)?.verify()?;writeln!(io::stdout(),"verified")?;}
-        _=>return Err("index OUT ROOT | refresh OUT OLD ROOT | find TERM INDEX... | audit OLD BACKUP | plan OUT NEW_DIR SOURCE... | apply PLAN SHA256 [CHECKPOINT] | verify PLAN".into())
+        _=>return Err("index OUT ROOT | refresh OUT OLD ROOT | find TERM INDEX... | audit OLD BACKUP | compare SOURCE TARGET | plan OUT NEW_DIR SOURCE... | apply PLAN SHA256 [CHECKPOINT] | verify PLAN".into())
     }
     Ok(())
 }

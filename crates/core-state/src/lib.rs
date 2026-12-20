@@ -26,6 +26,21 @@ pub use history::{
     HistoryScrollArea, HistoryStalePreview, HistoryStorageView, HistoryTutorialState,
     HistoryTutorialStep, HistoryUiState,
 };
+mod dialog_assistant;
+pub use dialog_assistant::{
+    AssistantAction, AssistantBrowseFile, AssistantBrowseState, AssistantDialogInfo,
+    AssistantDialogKind, AssistantEffect, AssistantImagePreview, AssistantPlace,
+    AssistantStagedFile, AssistantTab, AssistantTempPng, DialogAssistantUiState,
+    ASSISTANT_BROWSE_PAGE_SIZE,
+};
+mod compare;
+pub use compare::{
+    CompareAction, CompareBlockReason, CompareCategory, CompareCounts, CompareEffect, ComparePhase,
+    ComparePlanConflictKind, ComparePlanConflictView, ComparePlanRenameView, ComparePlanView,
+    CompareProgressStage, CompareProgressView, CompareResultView, CompareRowView,
+    CompareSharedTarget, CompareSide, CompareUiState, CompareUnknown, COMPARE_PAGE_SIZE,
+    COMPARE_PLAN_PAGE_SIZE,
+};
 
 /// Drag initiation threshold in logical pixels (DIPs).
 pub const DRAG_THRESHOLD_PX: f32 = 5.0;
@@ -706,6 +721,10 @@ pub enum Action {
     },
     OpenModal,
     DismissModal,
+    /// Dual-pane compare / merge sheet actions (routed in `compare.rs`).
+    Compare(CompareAction),
+    /// File-dialog assistant panel actions (routed in `dialog_assistant.rs`).
+    Assistant(AssistantAction),
 }
 
 /// Side-effect commands returned by `AppState::dispatch`.
@@ -827,6 +846,10 @@ pub enum Effect {
     HistoryRetryRecovery,
     HistoryAcceptRecovery,
     HistoryExportRecovery,
+    /// Compare / merge background jobs and cancellation.
+    Compare(CompareEffect),
+    /// File-dialog assistant background jobs and clipboard/image effects.
+    Assistant(AssistantEffect),
     SyncNativeTheme(ThemeMode),
     InvalidateUi,
 }
@@ -857,6 +880,8 @@ pub struct AppState {
     pub transfer_jobs: Vec<TransferJobSummary>,
     pub transfer_drawer_open: bool,
     pub history: Option<HistoryUiState>,
+    pub compare: Option<CompareUiState>,
+    pub dialog_assistant: DialogAssistantUiState,
     shell_commands: Vec<(VfsPath, String)>,
     pending_delete: Option<(PaneId, Vec<VfsPath>)>,
     closed_tabs: Vec<(PaneId, VfsPath)>,
@@ -924,6 +949,8 @@ impl AppState {
             transfer_jobs: Vec::new(),
             transfer_drawer_open: false,
             history: None,
+            compare: None,
+            dialog_assistant: DialogAssistantUiState::default(),
             shell_commands: Vec::new(),
             pending_delete: None,
             closed_tabs: Vec::new(),
@@ -992,6 +1019,12 @@ impl AppState {
 
     /// Pure deterministic transition function.
     pub fn dispatch(&mut self, action: Action) -> Vec<Effect> {
+        if matches!(action, Action::Compare(_)) {
+            return self.dispatch_compare_action(action);
+        }
+        if matches!(action, Action::Assistant(_)) {
+            return self.dispatch_assistant_action(action);
+        }
         if history::is_history_action(&action) {
             return self.dispatch_history_action(action);
         }
@@ -2292,7 +2325,9 @@ impl AppState {
             | Action::HistoryRecoveryRetry
             | Action::HistoryRecoveryAccept
             | Action::HistoryRecoveryExport
-            | Action::HistoryScrollBy { .. } => {}
+            | Action::HistoryScrollBy { .. }
+            | Action::Compare(_)
+            | Action::Assistant(_) => {}
         }
 
         effects
@@ -2333,6 +2368,8 @@ impl AppState {
             transfer_jobs: self.transfer_jobs.clone(),
             transfer_drawer_open: self.transfer_drawer_open,
             history: self.history.clone(),
+            compare: self.compare.clone(),
+            dialog_assistant: self.dialog_assistant.clone(),
             is_dragging: matches!(self.drag, DragState::Active { .. }),
         }
     }
@@ -2583,6 +2620,8 @@ pub struct ViewModel {
     pub transfer_jobs: Vec<TransferJobSummary>,
     pub transfer_drawer_open: bool,
     pub history: Option<HistoryUiState>,
+    pub compare: Option<CompareUiState>,
+    pub dialog_assistant: DialogAssistantUiState,
     pub is_dragging: bool,
 }
 

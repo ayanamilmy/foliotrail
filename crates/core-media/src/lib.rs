@@ -58,5 +58,7 @@ pub fn sniff_media_header(bytes: &[u8]) -> Result<DetectedMediaKind, MediaError>
     Ok(DetectedMediaKind::Unknown)
 }
 
+mod imagekit;
+pub use imagekit::{dib_to_bmp, normalize_image, NormalizedImage};
 mod raster;
 pub use raster::{thumbnail, Thumbnail};

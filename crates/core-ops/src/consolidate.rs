@@ -3,6 +3,7 @@ use super::{
     receipt::{self, identity, native, snapshot, Manifest},
     Created, OpsError, VfsPath,
 };
+use core_model::FileId;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashSet},
@@ -40,6 +41,132 @@ pub struct Plan {
     pub conflicts: Vec<String>,
     pub bytes: u64,
 }
+
+/// Stage of a read-only scan, for progress UI.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ScanStage {
+    Source,
+    Target,
+    Plan,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScanProgress {
+    pub stage: ScanStage,
+    pub entries: usize,
+    pub path: String,
+}
+
+/// Per-source-file outcome of a read-only content comparison.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CompareCategory {
+    /// Same relative path, same bytes, a different file identity.
+    SamePath,
+    /// Same bytes at a different (renamed or moved) relative path.
+    Relocated,
+    /// A target entry exists at the same relative path but its bytes differ.
+    Different,
+    /// No same-path entry and no independent file with the same bytes.
+    Missing,
+    /// The comparison could not prove an independent copy.
+    Unknown,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum UnknownReason {
+    SameIdentity,
+    TargetNotFile,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct CompareEntry {
+    /// Relative path inside the source root (`BTreeMap` order, therefore deterministic).
+    pub path: String,
+    pub category: CompareCategory,
+    /// Chosen evidence: the same relative path when one exists, otherwise the first
+    /// independent content match in relative-path order.
+    pub target: Option<String>,
+    /// Other independent content matches (relative to the target root), deterministic
+    /// and capped at eight. `other_match_count` is the true total.
+    pub other_matches: Vec<String>,
+    pub other_match_count: usize,
+    pub unknown: Option<UnknownReason>,
+    /// True when a same-path or content match reused the source file's own file identity
+    /// (a hard link). Such an entry never counts as a second copy.
+    pub same_identity: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+pub struct CompareCounts {
+    pub total: usize,
+    pub same: usize,
+    pub relocated: usize,
+    pub different: usize,
+    pub missing: usize,
+    pub unknown: usize,
+}
+
+impl CompareCounts {
+    pub fn matched(&self) -> usize {
+        self.same.saturating_add(self.relocated)
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct SharedTarget {
+    pub target: String,
+    pub sources: Vec<String>,
+}
+
+/// Structured result of [`compare_observed`]. A failed scan is an error, never an empty
+/// report: callers must not interpret an unsuccessful comparison as zero omissions.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct CompareReport {
+    pub source_root: String,
+    pub target_root: String,
+    pub entries: Vec<CompareEntry>,
+    pub counts: CompareCounts,
+    /// Target paths referenced by more than one source content match. A shared target is
+    /// not an independent backup for every source.
+    pub shared_targets: Vec<SharedTarget>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanConflictKind {
+    Identical,
+    Case,
+    Different,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct PlanConflictDetail {
+    pub kind: PlanConflictKind,
+    pub source: String,
+    pub output: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlanOutputDetail {
+    pub output: String,
+    pub is_dir: bool,
+    /// `(source inventory index, relative path inside that source)`.
+    pub sources: Vec<(usize, String)>,
+}
+
+/// Plan plus the structured facts the review UI needs (without parsing CLI strings).
+#[derive(Debug, PartialEq)]
+pub struct PlanPreview {
+    pub plan: Plan,
+    pub outputs: Vec<PlanOutputDetail>,
+    pub conflicts: Vec<PlanConflictDetail>,
+    pub file_count: usize,
+    pub dir_count: usize,
+}
+
 fn legal(s: &str) -> bool {
     let stem = s
         .split('.')
@@ -63,7 +190,291 @@ fn child(p: &VfsPath, rel: &str) -> VfsPath {
         .filter(|s| !s.is_empty())
         .fold(p.clone(), |d, s| d.join(s))
 }
+
+fn validate_roots(source: &str, target: &str) -> Result<()> {
+    let source = VfsPath::from_raw(source);
+    let target = VfsPath::from_raw(target);
+    for root in [&source, &target] {
+        if root.is_virtual() || root.is_archive() {
+            return Err(refuse("only two local directories can be compared"));
+        }
+        receipt::check_path(root)?;
+        if !fs::symlink_metadata(native(root)?)?.is_dir() {
+            return Err(refuse("only two local directories can be compared"));
+        }
+    }
+    let source_id = identity(&source)?;
+    let target_id = identity(&target)?;
+    if source_id == target_id {
+        return Err(refuse("source and target must be different directories"));
+    }
+    let mut cursor = Some(target.clone());
+    while let Some(dir) = cursor {
+        if identity(&dir)? == source_id {
+            return Err(refuse("source and target must not contain each other"));
+        }
+        cursor = dir.parent();
+    }
+    let mut cursor = Some(source.clone());
+    while let Some(dir) = cursor {
+        if identity(&dir)? == target_id {
+            return Err(refuse("source and target must not contain each other"));
+        }
+        cursor = dir.parent();
+    }
+    Ok(())
+}
+
+fn index_observed(
+    root: &str,
+    stage: ScanStage,
+    progress: &mut impl FnMut(ScanProgress),
+    cancelled: &mut impl FnMut() -> bool,
+) -> Result<Inventory> {
+    let path = VfsPath::from_raw(root);
+    let mut entries = 0usize;
+    let mut on_entry = |rel: &str| {
+        entries = entries.saturating_add(1);
+        progress(ScanProgress {
+            stage,
+            entries,
+            path: rel.to_owned(),
+        });
+    };
+    let tree = receipt::scan_observed(&path, None, true, &mut on_entry, cancelled)?;
+    if !tree.get("").is_some_and(|n| n.digest.is_none()) {
+        return Err(refuse("select a directory"));
+    }
+    Ok(Inventory {
+        root: path.to_string(),
+        tree,
+    })
+}
+
+fn other_evidence(
+    digest_list: &[&str],
+    exclude: Option<&str>,
+    target: &Inventory,
+    source_id: FileId,
+) -> (Vec<String>, usize) {
+    let mut list = Vec::new();
+    let mut count = 0usize;
+    for candidate in digest_list.iter().copied() {
+        if Some(candidate) == exclude {
+            continue;
+        }
+        if target
+            .tree
+            .get(candidate)
+            .is_some_and(|node| node.id != source_id)
+        {
+            if list.len() < 8 {
+                list.push(candidate.to_owned());
+            }
+            count = count.saturating_add(1);
+        }
+    }
+    (list, count)
+}
+
+fn compare_inventories(source: &Inventory, target: &Inventory) -> CompareReport {
+    let mut by_digest: BTreeMap<[u8; 32], Vec<&str>> = BTreeMap::new();
+    let mut by_lower: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+    for (rel, node) in &target.tree {
+        if rel.is_empty() {
+            continue;
+        }
+        if let Some(digest) = node.digest {
+            by_digest.entry(digest).or_default().push(rel.as_str());
+        }
+        by_lower
+            .entry(rel.to_lowercase())
+            .or_default()
+            .push(rel.as_str());
+    }
+
+    let mut entries = Vec::new();
+    let mut counts = CompareCounts::default();
+    let mut usage: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (rel, node) in &source.tree {
+        let Some(digest) = node.digest else {
+            continue;
+        };
+        let digest_list = by_digest.get(&digest).map(Vec::as_slice).unwrap_or(&[]);
+        let same_list = by_lower
+            .get(&rel.to_lowercase())
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        // Prefer the exact spelling, otherwise the first case-insensitive match. Windows
+        // file names are case-insensitive and the merge plan already collides on lowercase.
+        let same_path = same_list
+            .iter()
+            .copied()
+            .find(|p| *p == rel.as_str())
+            .or_else(|| same_list.first().copied());
+
+        let mut category = CompareCategory::Missing;
+        let mut chosen: Option<String> = None;
+        let mut unknown = None;
+        let mut same_identity = false;
+        let mut others = Vec::new();
+        let mut other_count = 0usize;
+
+        if let Some(same) = same_path {
+            chosen = Some(same.to_owned());
+            if let Some(same_node) = target.tree.get(same) {
+                if same_node.digest.is_none() {
+                    category = CompareCategory::Unknown;
+                    unknown = Some(UnknownReason::TargetNotFile);
+                    let (list, count) = other_evidence(digest_list, Some(same), target, node.id);
+                    others = list;
+                    other_count = count;
+                } else if same_node.digest == Some(digest) {
+                    if same_node.id == node.id {
+                        same_identity = true;
+                        let (list, count) =
+                            other_evidence(digest_list, Some(same), target, node.id);
+                        if let Some(first) = list.first() {
+                            category = CompareCategory::Relocated;
+                            chosen = Some(first.clone());
+                            others = list[1..].to_vec();
+                            other_count = count.saturating_sub(1);
+                        } else {
+                            category = CompareCategory::Unknown;
+                            unknown = Some(UnknownReason::SameIdentity);
+                        }
+                    } else {
+                        category = CompareCategory::SamePath;
+                        let (list, count) =
+                            other_evidence(digest_list, Some(same), target, node.id);
+                        others = list;
+                        other_count = count;
+                    }
+                } else {
+                    category = CompareCategory::Different;
+                    let (list, count) = other_evidence(digest_list, Some(same), target, node.id);
+                    others = list;
+                    other_count = count;
+                }
+            }
+        } else {
+            let (list, count) = other_evidence(digest_list, None, target, node.id);
+            if let Some(first) = list.first() {
+                category = CompareCategory::Relocated;
+                chosen = Some(first.clone());
+                others = list[1..].to_vec();
+                other_count = count.saturating_sub(1);
+            } else if let Some(link) = digest_list.iter().copied().find(|candidate| {
+                target
+                    .tree
+                    .get(*candidate)
+                    .is_some_and(|entry| entry.id == node.id)
+            }) {
+                same_identity = true;
+                category = CompareCategory::Unknown;
+                unknown = Some(UnknownReason::SameIdentity);
+                chosen = Some(link.to_owned());
+            }
+        }
+
+        match category {
+            CompareCategory::SamePath => counts.same += 1,
+            CompareCategory::Relocated => counts.relocated += 1,
+            CompareCategory::Different => counts.different += 1,
+            CompareCategory::Missing => counts.missing += 1,
+            CompareCategory::Unknown => counts.unknown += 1,
+        }
+        counts.total += 1;
+        if matches!(
+            category,
+            CompareCategory::SamePath | CompareCategory::Relocated
+        ) {
+            if let Some(chosen) = &chosen {
+                usage.entry(chosen.clone()).or_default().push(rel.clone());
+            }
+        }
+        for other in &others {
+            usage.entry(other.clone()).or_default().push(rel.clone());
+        }
+        entries.push(CompareEntry {
+            path: rel.clone(),
+            category,
+            target: chosen,
+            other_matches: others,
+            other_match_count: other_count,
+            unknown,
+            same_identity,
+        });
+    }
+    let shared_targets = usage
+        .into_iter()
+        .filter(|(_, sources)| sources.len() > 1)
+        .map(|(target, sources)| SharedTarget { target, sources })
+        .collect();
+    CompareReport {
+        source_root: source.root.clone(),
+        target_root: target.root.clone(),
+        entries,
+        counts,
+        shared_targets,
+    }
+}
+
+/// Read-only content comparison. Neither root is modified. A failed or cancelled scan is an
+/// error; callers must display the comparison as incomplete rather than as zero omissions.
+pub fn compare_observed(
+    source_root: &str,
+    target_root: &str,
+    mut progress: impl FnMut(ScanProgress),
+    mut cancelled: impl FnMut() -> bool,
+) -> Result<CompareReport> {
+    validate_roots(source_root, target_root)?;
+    if cancelled() {
+        return Err(OpsError::Cancelled);
+    }
+    let source = index_observed(
+        source_root,
+        ScanStage::Source,
+        &mut progress,
+        &mut cancelled,
+    )?;
+    let target = index_observed(
+        target_root,
+        ScanStage::Target,
+        &mut progress,
+        &mut cancelled,
+    )?;
+    // Directory identity and containment can change during a long scan.
+    validate_roots(source_root, target_root)?;
+    Ok(compare_inventories(&source, &target))
+}
+
+pub fn compare(source_root: &str, target_root: &str) -> Result<CompareReport> {
+    compare_observed(source_root, target_root, |_| {}, || false)
+}
+
 pub fn plan(target: &str, roots: &[String]) -> Result<Plan> {
+    plan_work(target, roots, &mut |_| {}, &mut || false).map(|preview| preview.plan)
+}
+
+pub fn plan_observed(
+    target: &str,
+    roots: &[String],
+    mut progress: impl FnMut(ScanProgress),
+    mut cancelled: impl FnMut() -> bool,
+) -> Result<PlanPreview> {
+    plan_work(target, roots, &mut progress, &mut cancelled)
+}
+
+fn plan_work(
+    target: &str,
+    roots: &[String],
+    progress: &mut impl FnMut(ScanProgress),
+    cancelled: &mut impl FnMut() -> bool,
+) -> Result<PlanPreview> {
+    if cancelled() {
+        return Err(OpsError::Cancelled);
+    }
     let dst = VfsPath::from_raw(target);
     let parent = dst.parent().ok_or_else(|| refuse(target))?;
     if roots.is_empty() || !legal(dst.file_name()) || native(&dst)?.try_exists()? {
@@ -78,10 +489,11 @@ pub fn plan(target: &str, roots: &[String]) -> Result<Plan> {
         conflicts: vec![],
         bytes: 0,
     };
+    let mut conflicts = Vec::new();
     let mut taken: BTreeMap<String, (String, Option<[u8; 32]>)> = BTreeMap::new();
     for (i, root) in roots.iter().enumerate() {
         receipt::check_destination(&VfsPath::from_raw(root), &parent)?;
-        let inv = index(root)?;
+        let inv = index_observed(root, ScanStage::Plan, progress, cancelled)?;
         let mut dirs = BTreeMap::from([(String::new(), String::new())]);
         for (rel, node) in inv.tree.iter().filter(|(k, _)| !k.is_empty()) {
             let (base, name) = rel.rsplit_once('/').ok_or_else(|| refuse(rel))?;
@@ -94,7 +506,12 @@ pub fn plan(target: &str, roots: &[String]) -> Result<Plan> {
             while let Some((existing, digest)) = taken.get(&out.to_lowercase()) {
                 if existing == &out && digest == &node.digest {
                     if digest.is_some() {
-                        result.conflicts.push(format!("identical: {rel}"))
+                        result.conflicts.push(format!("identical: {rel}"));
+                        conflicts.push(PlanConflictDetail {
+                            kind: PlanConflictKind::Identical,
+                            source: rel.clone(),
+                            output: out.clone(),
+                        });
                     }
                     break;
                 }
@@ -103,6 +520,11 @@ pub fn plan(target: &str, roots: &[String]) -> Result<Plan> {
                     "case"
                 } else {
                     "different"
+                };
+                let kind = if existing != &out {
+                    PlanConflictKind::Case
+                } else {
+                    PlanConflictKind::Different
                 };
                 let (stem, ext) = match name.rsplit_once('.') {
                     Some((s, e)) if !s.is_empty() => (s, format!(".{e}")),
@@ -113,6 +535,11 @@ pub fn plan(target: &str, roots: &[String]) -> Result<Plan> {
                     return Err(refuse(rel));
                 }
                 result.conflicts.push(format!("{reason}: {rel} -> {out}"));
+                conflicts.push(PlanConflictDetail {
+                    kind,
+                    source: rel.clone(),
+                    output: out.clone(),
+                });
             }
             if node.digest.is_none() {
                 dirs.insert(rel.clone(), out.clone());
@@ -138,7 +565,32 @@ pub fn plan(target: &str, roots: &[String]) -> Result<Plan> {
         }
         result.sources.push(inv);
     }
-    Ok(result)
+    let mut outputs = Vec::with_capacity(result.outputs.len());
+    let mut file_count = 0usize;
+    let mut dir_count = 0usize;
+    for (output, refs) in &result.outputs {
+        let is_dir = refs
+            .first()
+            .and_then(|(index, rel)| result.sources.get(*index)?.tree.get(rel))
+            .is_some_and(|node| node.digest.is_none());
+        if is_dir {
+            dir_count += 1;
+        } else {
+            file_count += 1;
+        }
+        outputs.push(PlanOutputDetail {
+            output: output.clone(),
+            is_dir,
+            sources: refs.clone(),
+        });
+    }
+    Ok(PlanPreview {
+        plan: result,
+        outputs,
+        conflicts,
+        file_count,
+        dir_count,
+    })
 }
 
 impl Inventory {
@@ -440,6 +892,300 @@ mod tests {
         fs::write(b.join("one"), b"xyz")?;
         assert_eq!(source.audit(&other)?["/one"], "stale");
         assert!(!legal("CON.txt"));
+        Ok(())
+    }
+
+    fn put(root: &Path, rel: &str, bytes: &[u8]) -> Result<()> {
+        let path = root.join(rel);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(path, bytes)?;
+        Ok(())
+    }
+
+    fn regular_files(root: &Path) -> Result<usize> {
+        let mut stack = vec![root.to_path_buf()];
+        let mut count = 0usize;
+        while let Some(dir) = stack.pop() {
+            for entry in fs::read_dir(&dir)? {
+                let entry = entry?;
+                if entry.file_type()?.is_dir() {
+                    stack.push(entry.path());
+                } else {
+                    count += 1;
+                }
+            }
+        }
+        Ok(count)
+    }
+
+    #[tokio::test]
+    async fn thousand_file_compare_and_plan_brief() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let left = tmp.path().join("左");
+        let right = tmp.path().join("右");
+        let dst = tmp.path().join("合并输出");
+        fs::create_dir_all(&left)?;
+        fs::create_dir_all(&right)?;
+        for i in 0..600usize {
+            let bytes = format!("S{i:018}");
+            assert_eq!(bytes.len(), 19);
+            let rel = format!("same/f{i:04}.bin");
+            put(&left, &rel, bytes.as_bytes())?;
+            put(&right, &rel, bytes.as_bytes())?;
+        }
+        for i in 0..380usize {
+            let bytes = format!("R{i:018}");
+            assert_eq!(bytes.len(), 19);
+            put(&left, &format!("orig/o{i:04}.bin"), bytes.as_bytes())?;
+            put(
+                &right,
+                &format!("moved/renamed-{i:04}.dat"),
+                bytes.as_bytes(),
+            )?;
+        }
+        for i in 0..10usize {
+            put(
+                &left,
+                &format!("conflict/c{i}.bin"),
+                format!("D{i:018}").as_bytes(),
+            )?;
+            put(
+                &right,
+                &format!("conflict/c{i}.bin"),
+                format!("E{i:018}").as_bytes(),
+            )?;
+        }
+        for i in 0..10usize {
+            put(
+                &left,
+                &format!("missing/m{i}.bin"),
+                format!("M{i:018}").as_bytes(),
+            )?;
+        }
+        for i in 0..10usize {
+            put(
+                &right,
+                &format!("extra/x{i}.bin"),
+                format!("X{i:018}").as_bytes(),
+            )?;
+        }
+        assert_eq!(regular_files(&left)?, 1000);
+        assert_eq!(regular_files(&right)?, 1000);
+
+        let left_s = left.to_string_lossy().to_string();
+        let right_s = right.to_string_lossy().to_string();
+        let report = compare(&left_s, &right_s)?;
+        assert_eq!(
+            report.counts,
+            CompareCounts {
+                total: 1000,
+                same: 600,
+                relocated: 380,
+                different: 10,
+                missing: 10,
+                unknown: 0
+            }
+        );
+        assert_eq!(report.counts.matched(), 980);
+        assert!(report.shared_targets.is_empty());
+        let relocated = report
+            .entries
+            .iter()
+            .find(|entry| entry.path == "/orig/o0000.bin")
+            .ok_or_else(|| OpsError::Unsafe("relocated sample missing".into()))?;
+        assert_eq!(relocated.category, CompareCategory::Relocated);
+        assert_eq!(relocated.target.as_deref(), Some("/moved/renamed-0000.dat"));
+        let different = report
+            .entries
+            .iter()
+            .find(|entry| entry.path == "/conflict/c0.bin")
+            .ok_or_else(|| OpsError::Unsafe("different sample missing".into()))?;
+        assert_eq!(different.category, CompareCategory::Different);
+        assert_eq!(different.target.as_deref(), Some("/conflict/c0.bin"));
+
+        let roots = vec![left_s.clone(), right_s.clone()];
+        let preview = plan_observed(&dst.to_string_lossy(), &roots, |_| {}, || false)?;
+        assert_eq!(preview.file_count, 1400);
+        assert_eq!(preview.dir_count, 6);
+        assert_eq!(preview.plan.outputs.len(), 1406);
+        assert_eq!(preview.plan.bytes, 1400 * 19);
+        assert_eq!(
+            preview
+                .conflicts
+                .iter()
+                .filter(|note| note.kind == PlanConflictKind::Identical)
+                .count(),
+            600
+        );
+        assert_eq!(
+            preview
+                .conflicts
+                .iter()
+                .filter(|note| note.kind == PlanConflictKind::Different)
+                .count(),
+            10
+        );
+
+        let journal = crate::UndoJournal::open(&tmp.path().join("undo.redb"))?;
+        journal.merge(&preview.plan, None, |_, _| Ok(())).await?;
+        preview.plan.verify()?;
+        assert_eq!(regular_files(&dst)?, 1400);
+        assert_eq!(regular_files(&left)?, 1000);
+        assert_eq!(regular_files(&right)?, 1000);
+        assert_eq!(compare(&left_s, &right_s)?, report);
+        Ok(())
+    }
+
+    #[test]
+    fn compare_hardlinks_never_count_as_a_second_copy() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let left = tmp.path().join("left");
+        let right = tmp.path().join("right");
+        fs::create_dir_all(&left)?;
+        fs::create_dir_all(&right)?;
+        put(&left, "one.txt", b"AAAA")?;
+        fs::hard_link(left.join("one.txt"), right.join("one.txt"))?;
+        let left_s = left.to_string_lossy().to_string();
+        let right_s = right.to_string_lossy().to_string();
+        let report = compare(&left_s, &right_s)?;
+        assert_eq!(report.counts.total, 1);
+        assert_eq!(report.counts.same, 0);
+        assert_eq!(report.counts.unknown, 1);
+        let entry = report
+            .entries
+            .first()
+            .ok_or_else(|| OpsError::Unsafe("no entry".into()))?;
+        assert_eq!(entry.category, CompareCategory::Unknown);
+        assert_eq!(entry.unknown, Some(UnknownReason::SameIdentity));
+        assert!(entry.same_identity);
+
+        // A same-path conflict stays a conflict even when the original bytes also exist
+        // elsewhere in the target.
+        fs::remove_file(right.join("one.txt"))?;
+        put(&right, "one.txt", b"BBBB")?;
+        put(&right, "elsewhere/copy.bin", b"AAAA")?;
+        let report = compare(&left_s, &right_s)?;
+        let entry = report
+            .entries
+            .first()
+            .ok_or_else(|| OpsError::Unsafe("no entry".into()))?;
+        assert_eq!(entry.category, CompareCategory::Different);
+        assert_eq!(entry.target.as_deref(), Some("/one.txt"));
+        assert_eq!(entry.other_matches, vec!["/elsewhere/copy.bin".to_string()]);
+        assert_eq!(report.counts.different, 1);
+        assert_eq!(report.counts.relocated, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn compare_unicode_case_and_shared_target() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let left = tmp.path().join("left");
+        let right = tmp.path().join("right");
+        fs::create_dir_all(&left)?;
+        fs::create_dir_all(&right)?;
+        put(&left, "中文/笔记.TXT", b"case-same")?;
+        put(&right, "中文/笔记.txt", b"case-same")?;
+        put(&left, "字😀.txt", b"emoji")?;
+        put(&right, "重命名/字😀.txt", b"emoji")?;
+        put(&left, "p1", b"shared")?;
+        put(&left, "p2", b"shared")?;
+        put(&right, "q", b"shared")?;
+        let report = compare(&left.to_string_lossy(), &right.to_string_lossy())?;
+        let case = report
+            .entries
+            .iter()
+            .find(|entry| entry.path == "/中文/笔记.TXT")
+            .ok_or_else(|| OpsError::Unsafe("case entry missing".into()))?;
+        assert_eq!(case.category, CompareCategory::SamePath);
+        assert_eq!(case.target.as_deref(), Some("/中文/笔记.txt"));
+        let emoji = report
+            .entries
+            .iter()
+            .find(|entry| entry.path == "/字😀.txt")
+            .ok_or_else(|| OpsError::Unsafe("emoji entry missing".into()))?;
+        assert_eq!(emoji.category, CompareCategory::Relocated);
+        assert_eq!(emoji.target.as_deref(), Some("/重命名/字😀.txt"));
+        assert_eq!(report.counts.same, 1);
+        assert_eq!(report.counts.relocated, 3);
+        let shared = report
+            .shared_targets
+            .iter()
+            .find(|item| item.target == "/q")
+            .ok_or_else(|| OpsError::Unsafe("shared target missing".into()))?;
+        assert_eq!(shared.sources, vec!["/p1".to_string(), "/p2".to_string()]);
+        Ok(())
+    }
+
+    #[test]
+    fn compare_rejects_nested_same_missing_and_symlink_roots() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let left = tmp.path().join("left");
+        let right = tmp.path().join("right");
+        fs::create_dir_all(left.join("sub"))?;
+        fs::create_dir_all(&right)?;
+        put(&left, "file.bin", b"x")?;
+        let left_s = left.to_string_lossy().to_string();
+        let right_s = right.to_string_lossy().to_string();
+        let sub_s = left.join("sub").to_string_lossy().to_string();
+        assert!(compare(&left_s, &left_s).is_err());
+        assert!(compare(&left_s, &sub_s).is_err());
+        assert!(compare(&sub_s, &left_s).is_err());
+        assert!(compare(&left_s, &tmp.path().join("missing").to_string_lossy()).is_err());
+        assert!(matches!(
+            compare_observed(&left_s, &right_s, |_| {}, || true),
+            Err(OpsError::Cancelled)
+        ));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(left.join("file.bin"), left.join("link.bin"))?;
+            assert!(compare(&left_s, &right_s).is_err());
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn changed_source_and_cancelled_merge_never_report_success() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let left = tmp.path().join("left");
+        let right = tmp.path().join("right");
+        fs::create_dir_all(&left)?;
+        fs::create_dir_all(&right)?;
+        put(&left, "big.bin", &vec![7u8; 4000])?;
+        put(&right, "other.bin", &vec![9u8; 4000])?;
+        let roots = vec![
+            left.to_string_lossy().to_string(),
+            right.to_string_lossy().to_string(),
+        ];
+        let dst = tmp.path().join("changed-output");
+        let preview = plan_observed(&dst.to_string_lossy(), &roots, |_| {}, || false)?;
+        put(&left, "big.bin", &vec![8u8; 4000])?;
+        let journal = crate::UndoJournal::open(&tmp.path().join("undo.redb"))?;
+        assert!(journal
+            .merge(&preview.plan, None, |_, _| Ok(()))
+            .await
+            .is_err());
+        assert!(!dst.exists());
+
+        let dst_cancel = tmp.path().join("cancelled-output");
+        let preview = plan_observed(&dst_cancel.to_string_lossy(), &roots, |_| {}, || false)?;
+        assert!(matches!(
+            journal
+                .merge(&preview.plan, None, |_, n| {
+                    if n > 0 {
+                        Err(OpsError::Cancelled)
+                    } else {
+                        Ok(())
+                    }
+                })
+                .await,
+            Err(OpsError::Cancelled)
+        ));
+        assert!(!dst_cancel.exists());
+        assert_eq!(regular_files(&left)?, 1);
+        assert_eq!(regular_files(&right)?, 1);
         Ok(())
     }
 }
