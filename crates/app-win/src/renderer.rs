@@ -2,6 +2,7 @@
 
 #![cfg(windows)]
 
+use app_win::assistant_layout::AssistantHit;
 use app_win::i18n::UiLang;
 use app_win::layout::{HitTarget, WindowLayout};
 use app_win::paint::{PaintError, ScenePainter};
@@ -197,6 +198,32 @@ impl D2DRenderer {
             self.d2d_ctx.SetDpi(self.dpi, self.dpi);
         }
         self.target_bitmap = Some(bitmap);
+        Ok(())
+    }
+
+    /// Renders only the standalone dialog-assistant window (its own swap chain and
+    /// scene painter). The main window scene is not involved in any way.
+    pub(crate) fn render_assistant(
+        &mut self,
+        vm: &ViewModel,
+        hover: Option<AssistantHit>,
+    ) -> Result<(), RenderError> {
+        let (w_dip, h_dip) = self.viewport_dips();
+        // SAFETY: `BeginDraw` / `EndDraw` bracket all D2D commands on the UI thread.
+        unsafe { self.d2d_ctx.BeginDraw() };
+        if let Err(err) =
+            self.painter
+                .paint_assistant_window(&self.d2d_ctx, w_dip, h_dip, vm, hover)
+        {
+            // SAFETY: Always balance BeginDraw even when the paint pass fails.
+            let _ = unsafe { self.d2d_ctx.EndDraw(None, None) };
+            return Err(err.into());
+        }
+        // SAFETY: Ends D2D frame and presents immediately on demand.
+        unsafe {
+            self.d2d_ctx.EndDraw(None, None)?;
+            self.swap_chain.Present(0, DXGI_PRESENT(0)).ok()?;
+        }
         Ok(())
     }
 

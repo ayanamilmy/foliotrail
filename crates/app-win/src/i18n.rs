@@ -2,6 +2,9 @@
 
 use core_model::{CloudStatus, SortKey};
 use core_state::{
+    AssistantDialogInfo, AssistantDialogKind, AssistantTab, CompareBlockReason, CompareCategory,
+    CompareCounts, ComparePhase, ComparePlanConflictKind, ComparePlanConflictView,
+    ComparePlanRenameView, ComparePlanView, CompareProgressStage, CompareUnknown,
     ContextMenuCommand, HistoryBranchKind, HistoryChangeCounts, HistoryDiffKind, HistoryGitSummary,
     HistoryMode, HistoryNoteKind, SidebarSection,
 };
@@ -1406,6 +1409,662 @@ pub fn history_practice_tiles(
         Some(2) => (plans, ["03", "A  3/3", "B  3/3"], [false, true, true]),
         Some(3) => (yesterday, ["+1", "02", "03"], [true, false, false]),
         _ => (current, ["01", "02", "03"], [true, false, false]),
+    }
+}
+
+pub const fn assistant_button(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::Zh => "对话框助手",
+        UiLang::En => "Dialog assistant",
+    }
+}
+
+pub const fn assistant_window_failed(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::Zh => "无法打开文件对话框助手，请检查图形驱动后重试。",
+        UiLang::En => {
+            "Could not open the file dialog assistant. Check the graphics driver and try again."
+        }
+    }
+}
+
+pub const fn assistant_title(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::Zh => "文件对话框助手",
+        UiLang::En => "File dialog assistant",
+    }
+}
+
+pub const fn assistant_subtitle(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::Zh => "仅支持标准的打开和另存为对话框",
+        UiLang::En => "Standard Windows Open and Save As dialogs",
+    }
+}
+
+pub const fn assistant_enable_label(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::Zh => "本次运行启用助手",
+        UiLang::En => "Enable the assistant for this session",
+    }
+}
+
+pub const fn assistant_disabled_help(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::Zh => "默认关闭。勾选上方的开关后，才能查找并由你亲手选择当前标准文件对话框。",
+        UiLang::En => "Off by default. Turn on the switch above before finding and explicitly selecting a standard file dialog.",
+    }
+}
+
+pub const fn assistant_tab(lang: UiLang, tab: AssistantTab) -> &'static str {
+    match (lang, tab) {
+        (UiLang::Zh, AssistantTab::Places) => "目录位置",
+        (UiLang::Zh, AssistantTab::Staging) => "暂存清单",
+        (UiLang::Zh, AssistantTab::Image) => "剪贴板图片",
+        (UiLang::En, AssistantTab::Places) => "Places",
+        (UiLang::En, AssistantTab::Staging) => "Staging",
+        (UiLang::En, AssistantTab::Image) => "Image",
+    }
+}
+
+pub const fn assistant_dialog_kind(lang: UiLang, kind: AssistantDialogKind) -> &'static str {
+    match (lang, kind) {
+        (UiLang::Zh, AssistantDialogKind::Open) => "打开（可填单个文件）",
+        (UiLang::Zh, AssistantDialogKind::SaveAs) => "另存为（仅跳目录）",
+        (UiLang::En, AssistantDialogKind::Open) => "Open (single file fill)",
+        (UiLang::En, AssistantDialogKind::SaveAs) => "Save As (folder navigation only)",
+    }
+}
+
+pub fn assistant_attached_line(lang: UiLang, dialog: &AssistantDialogInfo) -> String {
+    match lang {
+        UiLang::Zh => format!(
+            "已连接：{} · {} ({}) · {}",
+            dialog.title,
+            if dialog.process_name.is_empty() {
+                "未知进程"
+            } else {
+                dialog.process_name.as_str()
+            },
+            dialog.pid,
+            assistant_dialog_kind(lang, dialog.kind)
+        ),
+        UiLang::En => format!(
+            "Attached: {} · {} ({}) · {}",
+            dialog.title,
+            if dialog.process_name.is_empty() {
+                "unknown process"
+            } else {
+                dialog.process_name.as_str()
+            },
+            dialog.pid,
+            assistant_dialog_kind(lang, dialog.kind)
+        ),
+    }
+}
+
+pub const fn assistant_find_dialogs(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::Zh => "查找对话框",
+        UiLang::En => "Find dialogs",
+    }
+}
+
+pub const fn assistant_searching(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::Zh => "查找中…",
+        UiLang::En => "Searching…",
+    }
+}
+
+pub const fn assistant_detach(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::Zh => "断开",
+        UiLang::En => "Detach",
+    }
+}
+
+pub const fn assistant_no_dialogs(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::Zh => "先打开文件对话框，再点查找。",
+        UiLang::En => "Open a file dialog, then click Find.",
+    }
+}
+
+pub const fn assistant_places_title(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::Zh => "当前目录和标签页",
+        UiLang::En => "Folders in your tabs",
+    }
+}
+
+pub const fn assistant_load_place(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::Zh => "列出文件",
+        UiLang::En => "List files",
+    }
+}
+
+pub const fn assistant_navigate_place(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::Zh => "跳到此目录",
+        UiLang::En => "Navigate here",
+    }
+}
+
+pub const fn assistant_copy_place(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::Zh => "复制路径",
+        UiLang::En => "Copy path",
+    }
+}
+
+pub const fn assistant_load_recent(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::Zh => "最近下载",
+        UiLang::En => "Downloads",
+    }
+}
+
+pub const fn assistant_browse_header(lang: UiLang, recent: bool) -> &'static str {
+    match (lang, recent) {
+        (UiLang::Zh, true) => "最近下载",
+        (UiLang::Zh, false) => "目录文件",
+        (UiLang::En, true) => "Downloads",
+        (UiLang::En, false) => "Files",
+    }
+}
+
+pub const fn assistant_browse_empty(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::Zh => "选择目录后点「列出文件」，或点「最近下载」。",
+        UiLang::En => "Choose a folder and click List files, or try Downloads.",
+    }
+}
+
+pub const fn assistant_add_staged(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::Zh => "加入暂存",
+        UiLang::En => "Add to staging",
+    }
+}
+
+pub const fn assistant_staging_hint(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::Zh => "暂存只保存本会话的路径引用；不复制文件、不上传。同名条目会标出，检查后失效路径标红。",
+        UiLang::En => "Staging keeps session-only path references; nothing is copied or uploaded. Same-name rows are flagged; failed rechecks are marked.",
+    }
+}
+
+pub const fn assistant_staging_empty(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::Zh => "暂存清单为空",
+        UiLang::En => "Staging list is empty",
+    }
+}
+
+pub const fn assistant_remove_staged(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::Zh => "移除所选",
+        UiLang::En => "Remove",
+    }
+}
+
+pub const fn assistant_clear_staged(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::Zh => "清空",
+        UiLang::En => "Clear",
+    }
+}
+
+pub const fn assistant_recheck_staged(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::Zh => "重新检查路径",
+        UiLang::En => "Recheck paths",
+    }
+}
+
+pub const fn assistant_drag_staged(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::Zh => "拖出暂存（全部）",
+        UiLang::En => "Drag staged (all)",
+    }
+}
+
+pub const fn assistant_fill_staged(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::Zh => "填入打开文件框（单选）",
+        UiLang::En => "Fill filename",
+    }
+}
+
+pub const fn assistant_image_paste(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::Zh => "预览剪贴板图片",
+        UiLang::En => "Preview clipboard image",
+    }
+}
+
+pub const fn assistant_image_note(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::Zh => "仅按需读取一次，确认打开前请核对图片。",
+        UiLang::En => "Read once on request. Check before opening.",
+    }
+}
+
+pub const fn assistant_image_empty(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::Zh => "还没有图片预览。确认剪贴板里是你的图片后，点上方按钮。",
+        UiLang::En => "No image preview yet. Confirm your clipboard holds an image, then click the button above.",
+    }
+}
+
+pub const fn assistant_generate_png(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::Zh => "生成临时 PNG",
+        UiLang::En => "Create temp PNG",
+    }
+}
+
+pub const fn assistant_drag_temp(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::Zh => "拖出临时 PNG",
+        UiLang::En => "Drag PNG",
+    }
+}
+
+pub const fn assistant_use_temp(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::Zh => "填入打开文件框（单选）",
+        UiLang::En => "Fill filename",
+    }
+}
+
+pub const fn assistant_discard_image(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::Zh => "丢弃预览",
+        UiLang::En => "Discard",
+    }
+}
+
+pub const fn assistant_temp_note(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::Zh => "临时 PNG 在 24 小时后下次启动时清理。",
+        UiLang::En => "Temp PNGs clear at startup after 24 h.",
+    }
+}
+
+pub const fn assistant_temp_missing(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::Zh => "尚未生成临时 PNG。",
+        UiLang::En => "No temporary PNG has been created.",
+    }
+}
+
+pub const fn assistant_action_confirm_note(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::Zh => "请在原对话框确认，助手不会自动提交。",
+        UiLang::En => "Review and confirm in the original dialog yourself.",
+    }
+}
+
+pub const fn compare_button(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::Zh => "核对与合并",
+        UiLang::En => "Compare & merge",
+    }
+}
+
+pub const fn compare_title(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::Zh => "核对与合并",
+        UiLang::En => "Compare & merge",
+    }
+}
+
+pub const fn compare_subtitle(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::Zh => "按内容只读核对 · 按路径合并到全新目录 · 不写回两侧，不覆盖，不删除 · 核对不是清盘许可",
+        UiLang::En => {
+            "Read-only content check · path-based merge into a new folder · never write back, overwrite or delete · a match is not permission to erase"
+        }
+    }
+}
+
+pub const fn compare_question(lang: UiLang, source_is_left: bool) -> &'static str {
+    match (lang, source_is_left) {
+        (UiLang::Zh, true) => "左边有哪些文件在右边找不到相同内容？",
+        (UiLang::Zh, false) => "右边有哪些文件在左边找不到相同内容？",
+        (UiLang::En, true) => "Which files on the left have no matching content on the right?",
+        (UiLang::En, false) => "Which files on the right have no matching content on the left?",
+    }
+}
+
+pub const fn compare_scan_button(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::Zh => "开始只读核对",
+        UiLang::En => "Check files",
+    }
+}
+
+pub const fn compare_scan_again_button(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::Zh => "重新核对",
+        UiLang::En => "Check again",
+    }
+}
+
+pub const fn compare_cancel_button(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::Zh => "取消",
+        UiLang::En => "Cancel",
+    }
+}
+
+pub const fn compare_filter_unmatched(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::Zh => "只看没找到原内容",
+        UiLang::En => "Needs review",
+    }
+}
+
+pub const fn compare_plan_button(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::Zh => "生成合并预览",
+        UiLang::En => "Preview merge",
+    }
+}
+
+pub const fn compare_confirm_button(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::Zh => "确认合并并校验",
+        UiLang::En => "Merge & verify",
+    }
+}
+
+pub const fn compare_cancel_merge_button(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::Zh => "取消合并",
+        UiLang::En => "Cancel merge",
+    }
+}
+
+pub const fn compare_cancel_plan_button(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::Zh => "取消预览",
+        UiLang::En => "Cancel preview",
+    }
+}
+
+pub const fn compare_locate_source_button(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::Zh => "定位源",
+        UiLang::En => "Locate source",
+    }
+}
+
+pub const fn compare_locate_target_button(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::Zh => "定位目标",
+        UiLang::En => "Locate target",
+    }
+}
+
+pub const fn compare_prev_page(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::Zh => "上一页",
+        UiLang::En => "Prev",
+    }
+}
+
+pub const fn compare_next_page(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::Zh => "下一页",
+        UiLang::En => "Next",
+    }
+}
+
+pub const fn compare_category(lang: UiLang, category: CompareCategory) -> &'static str {
+    match (lang, category) {
+        (UiLang::Zh, CompareCategory::Same) => "相同",
+        (UiLang::Zh, CompareCategory::Relocated) => "换位置",
+        (UiLang::Zh, CompareCategory::Different) => "内容不同",
+        (UiLang::Zh, CompareCategory::Missing) => "缺失",
+        (UiLang::Zh, CompareCategory::Unknown) => "未知",
+        (UiLang::En, CompareCategory::Same) => "Same",
+        (UiLang::En, CompareCategory::Relocated) => "Relocated",
+        (UiLang::En, CompareCategory::Different) => "Different",
+        (UiLang::En, CompareCategory::Missing) => "Missing",
+        (UiLang::En, CompareCategory::Unknown) => "Unknown",
+    }
+}
+
+pub const fn compare_all_tab(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::Zh => "全部",
+        UiLang::En => "All",
+    }
+}
+
+pub const fn compare_phase_label(lang: UiLang, phase: ComparePhase) -> &'static str {
+    match (lang, phase) {
+        (UiLang::Zh, ComparePhase::Ready) => "就绪：核对需你主动开始",
+        (UiLang::Zh, ComparePhase::Blocked) => "不能核对：目录不满足要求",
+        (UiLang::Zh, ComparePhase::Scanning) => "只读核对中",
+        (UiLang::Zh, ComparePhase::Result) => "核对完成",
+        (UiLang::Zh, ComparePhase::ScanFailed) => "核对未完成",
+        (UiLang::Zh, ComparePhase::ScanCancelled) => "已取消核对",
+        (UiLang::Zh, ComparePhase::Planning) => "正在生成合并预览",
+        (UiLang::Zh, ComparePhase::PlanReady) => "合并预览就绪，等待复核确认",
+        (UiLang::Zh, ComparePhase::PlanFailed) => "预览失败",
+        (UiLang::Zh, ComparePhase::PlanCancelled) => "已取消预览",
+        (UiLang::Zh, ComparePhase::Merging) => "正在合并并校验",
+        (UiLang::Zh, ComparePhase::MergeCancelling) => "正在取消合并",
+        (UiLang::Zh, ComparePhase::Merged) => "合并已完成并校验",
+        (UiLang::Zh, ComparePhase::MergeFailed) => "合并未完成或未通过校验",
+        (UiLang::Zh, ComparePhase::MergeCancelled) => "已取消合并，未发布输出",
+        (UiLang::En, ComparePhase::Ready) => "Ready: the read-only check has not started",
+        (UiLang::En, ComparePhase::Blocked) => "Blocked: the folders do not qualify",
+        (UiLang::En, ComparePhase::Scanning) => "Read-only check running",
+        (UiLang::En, ComparePhase::Result) => "Check complete",
+        (UiLang::En, ComparePhase::ScanFailed) => "Check incomplete",
+        (UiLang::En, ComparePhase::ScanCancelled) => "Check cancelled",
+        (UiLang::En, ComparePhase::Planning) => "Building merge preview",
+        (UiLang::En, ComparePhase::PlanReady) => "Merge preview ready for review",
+        (UiLang::En, ComparePhase::PlanFailed) => "Preview failed",
+        (UiLang::En, ComparePhase::PlanCancelled) => "Preview cancelled",
+        (UiLang::En, ComparePhase::Merging) => "Merging and verifying",
+        (UiLang::En, ComparePhase::MergeCancelling) => "Cancelling merge",
+        (UiLang::En, ComparePhase::Merged) => "Merge complete and verified",
+        (UiLang::En, ComparePhase::MergeFailed) => "Merge incomplete or verification failed",
+        (UiLang::En, ComparePhase::MergeCancelled) => "Merge cancelled; nothing published",
+    }
+}
+
+pub fn compare_counts_line(lang: UiLang, counts: &CompareCounts) -> String {
+    let review = counts.total.saturating_sub(counts.matched());
+    match lang {
+        UiLang::Zh => format!(
+            "待确认 {review} / {}    相同 {} · 移位 {} · 有变 {} · 缺失 {} · 未知 {}",
+            counts.total,
+            counts.same,
+            counts.relocated,
+            counts.different,
+            counts.missing,
+            counts.unknown
+        ),
+        UiLang::En => format!(
+            "Review {review} / {}    Same {} · Moved {} · Changed {} · Missing {} · Unknown {}",
+            counts.total,
+            counts.same,
+            counts.relocated,
+            counts.different,
+            counts.missing,
+            counts.unknown
+        ),
+    }
+}
+
+pub fn compare_progress_line(lang: UiLang, stage: CompareProgressStage, entries: usize) -> String {
+    match (lang, stage) {
+        (UiLang::Zh, CompareProgressStage::Source) => format!("正在只读扫描来源目录：{entries} 项"),
+        (UiLang::Zh, CompareProgressStage::Target) => format!("正在只读扫描目标目录：{entries} 项"),
+        (UiLang::Zh, CompareProgressStage::Plan) => format!("正在计算合并计划：{entries} 项"),
+        (UiLang::En, CompareProgressStage::Source) => {
+            format!("Scanning source (read-only): {entries} entries")
+        }
+        (UiLang::En, CompareProgressStage::Target) => {
+            format!("Scanning target (read-only): {entries} entries")
+        }
+        (UiLang::En, CompareProgressStage::Plan) => format!("Planning merge: {entries} entries"),
+    }
+}
+
+pub const fn compare_block_reason(lang: UiLang, reason: CompareBlockReason) -> &'static str {
+    match (lang, reason) {
+        (UiLang::Zh, CompareBlockReason::SinglePane) => "请先打开双栏并加载左右两个目录",
+        (UiLang::Zh, CompareBlockReason::MissingRoot) => "没有可用的左右目录",
+        (UiLang::Zh, CompareBlockReason::NotLocal) => "只支持两个本地普通目录",
+        (UiLang::Zh, CompareBlockReason::Same) => "源目录和目标目录不能相同",
+        (UiLang::Zh, CompareBlockReason::Nested) => "源目录和目标目录不能互相包含",
+        (UiLang::En, CompareBlockReason::SinglePane) => {
+            "Open the dual-pane layout and load two folders first"
+        }
+        (UiLang::En, CompareBlockReason::MissingRoot) => "Left or right folder is missing",
+        (UiLang::En, CompareBlockReason::NotLocal) => {
+            "Only two local ordinary folders are supported"
+        }
+        (UiLang::En, CompareBlockReason::Same) => "Source and target must be different folders",
+        (UiLang::En, CompareBlockReason::Nested) => "Source and target must not contain each other",
+    }
+}
+
+pub fn compare_shared_warning(lang: UiLang, count: usize) -> String {
+    match lang {
+        UiLang::Zh => format!(
+            "有 {count} 个目标文件被多个源文件匹配：共享内容不等于每个源都有独立备份。"
+        ),
+        UiLang::En => format!(
+            "{count} target files are matched by multiple source files: shared content is not an independent backup per source."
+        ),
+    }
+}
+
+pub const fn compare_no_cleanup_warning(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::Zh => "结果只说明按内容是否找到，不是清盘许可；请保留独立备份。",
+        UiLang::En => {
+            "A content match is not permission to erase anything; keep independent backups."
+        }
+    }
+}
+
+pub const fn compare_metadata_warning(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::Zh => "合并只复制文件内容（不含 ACL、ADS、资源叉或权限等元数据），目录另计。",
+        UiLang::En => {
+            "Merge copies file content only (no ACLs, ADS, resource forks or permissions); folders are counted separately."
+        }
+    }
+}
+
+pub fn compare_plan_summary(lang: UiLang, plan: &ComparePlanView) -> String {
+    match lang {
+        UiLang::Zh => format!(
+            "输出 {} 个普通文件 + {} 个目录（{} 个输出项）· 需要 {} 字节 · 可用 {} 字节 · 同内容合一 {} 个",
+            plan.file_count,
+            plan.dir_count,
+            plan.output_count,
+            plan.bytes,
+            plan.free_bytes,
+            plan.duplicate_outputs
+        ),
+        UiLang::En => format!(
+            "{} regular files + {} folders ({} outputs) · needs {} bytes · {} bytes free · {} merged duplicates",
+            plan.file_count,
+            plan.dir_count,
+            plan.output_count,
+            plan.bytes,
+            plan.free_bytes,
+            plan.duplicate_outputs
+        ),
+    }
+}
+
+pub fn compare_conflict_summary(lang: UiLang, plan: &ComparePlanView) -> String {
+    match lang {
+        UiLang::Zh => format!(
+            "相同内容合一 {} · 大小写冲突 {} · 同路径内容不同 {} · 改名 {} 条",
+            plan.conflicts_of(ComparePlanConflictKind::Identical),
+            plan.conflicts_of(ComparePlanConflictKind::Case),
+            plan.conflicts_of(ComparePlanConflictKind::Different),
+            plan.renamed.len()
+        ),
+        UiLang::En => format!(
+            "{} identical merged · {} case conflicts · {} same-path differences · {} renamed",
+            plan.conflicts_of(ComparePlanConflictKind::Identical),
+            plan.conflicts_of(ComparePlanConflictKind::Case),
+            plan.conflicts_of(ComparePlanConflictKind::Different),
+            plan.renamed.len()
+        ),
+    }
+}
+
+pub fn compare_rename_line(lang: UiLang, rename: &ComparePlanRenameView) -> String {
+    match lang {
+        UiLang::Zh => format!("改名 {} → {}", rename.source, rename.output),
+        UiLang::En => format!("Renamed {} → {}", rename.source, rename.output),
+    }
+}
+
+pub fn compare_conflict_line(lang: UiLang, conflict: &ComparePlanConflictView) -> String {
+    let kind = match (lang, conflict.kind) {
+        (UiLang::Zh, ComparePlanConflictKind::Identical) => "相同合一",
+        (UiLang::Zh, ComparePlanConflictKind::Case) => "大小写冲突",
+        (UiLang::Zh, ComparePlanConflictKind::Different) => "内容不同",
+        (UiLang::En, ComparePlanConflictKind::Identical) => "identical merge",
+        (UiLang::En, ComparePlanConflictKind::Case) => "case conflict",
+        (UiLang::En, ComparePlanConflictKind::Different) => "content conflict",
+    };
+    match lang {
+        UiLang::Zh => format!("{kind} {} → {}", conflict.source, conflict.output),
+        UiLang::En => format!("{kind} {} → {}", conflict.source, conflict.output),
+    }
+}
+
+pub const fn compare_unknown_note(lang: UiLang, unknown: CompareUnknown) -> &'static str {
+    match (lang, unknown) {
+        (UiLang::Zh, CompareUnknown::SameIdentity) => "同一文件身份（硬链接）：不算另一份",
+        (UiLang::Zh, CompareUnknown::TargetNotFile) => "同路径目标不是普通文件：无法核实",
+        (UiLang::En, CompareUnknown::SameIdentity) => {
+            "Same file identity (hard link); not another copy"
+        }
+        (UiLang::En, CompareUnknown::TargetNotFile) => {
+            "Same-path target is not a regular file; cannot verify"
+        }
+    }
+}
+
+pub const fn compare_same_identity_note(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::Zh => "同路径条目是同一文件身份（硬链接），未计为副本",
+        UiLang::En => {
+            "The same-path entry is the same file identity (hard link); not counted as a copy"
+        }
+    }
+}
+
+pub const fn compare_output_hint(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::Zh => "全新输出目录（绝对路径）",
+        UiLang::En => "Brand-new output folder (absolute path)",
+    }
+}
+
+pub fn compare_merge_progress(lang: UiLang, done: u64, total: u64) -> String {
+    match lang {
+        UiLang::Zh => format!("已写入并检查 {done} / {total} 字节"),
+        UiLang::En => format!("{done} / {total} bytes written and checked"),
     }
 }
 

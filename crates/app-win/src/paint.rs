@@ -13,8 +13,10 @@
 
 use core_model::{CloudStatus, SortDirection, SortKey, VfsScheme};
 use core_state::{
-    FocusTarget, HistoryCompareSide, HistoryDiffKind, HistoryUiState, InlineRenameState,
+    AssistantDialogKind, AssistantTab, CompareCategory, ComparePhase, ComparePlanConflictKind,
+    FocusTarget, HistoryCompareSide, HistoryDiffKind, HistoryUiState, InlineRenameState, PaneId,
     PaneViewModel, SidebarSection, ToastLevel, ToastMessage, ViewMode, ViewModel,
+    COMPARE_PLAN_PAGE_SIZE,
 };
 use thiserror::Error;
 use ui_tokens::{ChromeMetrics, Radii, Rgba, RowDensity, Spacing, ThemeMode, ThemeTokens};
@@ -34,6 +36,8 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_WORD_WRAPPING_WRAP,
 };
 
+use crate::assistant_layout::{compute_assistant_sheet_layout, AssistantHit};
+use crate::compare_layout::{compute_compare_sheet_layout, CompareHit};
 use crate::history_layout::{
     compute_history_sheet_layout, HistoryCompareLayout, HistoryDialogKind, HistoryDialogLayout,
     HistoryGraphLayout, HistoryPreviewLayout, HistorySheetLayout, HistoryTimelineLayout,
@@ -161,7 +165,40 @@ impl ScenePainter {
             })?;
         }
 
-        let ui_font = "Segoe UI Variable Text";
+        // Windows 10 and minimal installations may lack the variable family.
+        // DirectWrite can accept a missing family and then paint no glyphs.
+        let mut collection = None;
+        // SAFETY: DirectWrite fills an owned COM reference in this local slot.
+        let _ = unsafe { dwrite.GetSystemFontCollection(&mut collection, false) };
+        let installed = |family: &str| {
+            let mut index = 0u32;
+            let mut exists = windows::Win32::Foundation::BOOL::default();
+            collection.as_ref().is_some_and(|fonts| {
+                // SAFETY: the family name and both output pointers live through the query.
+                unsafe { fonts.FindFamilyName(&HSTRING::from(family), &mut index, &mut exists) }
+                    .is_ok()
+                    && exists.as_bool()
+            })
+        };
+        let ui_font = [
+            "Segoe UI Variable Text",
+            "Segoe UI",
+            "Microsoft YaHei",
+            "PingFang SC",
+            "Hiragino Sans GB",
+            "Heiti SC",
+            "Noto Sans CJK SC",
+            "Tahoma",
+            "Arial",
+        ]
+        .into_iter()
+        .find(|f| installed(f))
+        .unwrap_or("Segoe UI");
+        let mono_font = if installed("Consolas") {
+            "Consolas"
+        } else {
+            ui_font
+        };
         let fmt_ui = make_fmt(
             &dwrite,
             ui_font,
@@ -257,7 +294,7 @@ impl ScenePainter {
         )?;
         let fmt_code = make_fmt(
             &dwrite,
-            "Consolas",
+            mono_font,
             11.0,
             DWRITE_FONT_WEIGHT_NORMAL,
             DWRITE_TEXT_ALIGNMENT_LEADING,
@@ -338,6 +375,15 @@ impl ScenePainter {
 
         self.draw_titlebar(ctx, b, &layout, vm, hover);
         self.draw_toolbar(ctx, b, &layout, vm, hover);
+
+        if vm.compare.is_some() {
+            self.draw_compare_sheet(ctx, b, &layout, vm, hover);
+            self.draw_status_bar(ctx, b, &layout, vm, hover);
+            if let Some(toast) = &vm.toast {
+                self.draw_toast_capsule(ctx, b, &layout, toast, false);
+            }
+            return Ok(layout);
+        }
 
         if vm.history.is_some() {
             self.draw_history_sheet(ctx, b, &layout, vm, hover);
@@ -810,6 +856,64 @@ impl ScenePainter {
                 &b.text_primary
             },
         );
+
+        self.draw_icon_btn_bg(
+            ctx,
+            b,
+            tb.btn_compare,
+            hover == Some(HitTarget::ToggleCompare),
+            vm.compare.is_some(),
+        );
+        if tb.btn_compare.width() >= 80.0 {
+            self.draw_text(
+                ctx,
+                i18n::compare_button(self.lang),
+                &self.fmt_ui_center,
+                tb.btn_compare,
+                if vm.compare.is_some() {
+                    &b.accent_primary
+                } else {
+                    &b.text_primary
+                },
+            );
+        } else {
+            self.draw_text(
+                ctx,
+                "⇄",
+                &self.fmt_ui_center,
+                tb.btn_compare,
+                &b.text_primary,
+            );
+        }
+
+        self.draw_icon_btn_bg(
+            ctx,
+            b,
+            tb.btn_assistant,
+            hover == Some(HitTarget::ToggleAssistant),
+            vm.dialog_assistant.open,
+        );
+        if tb.btn_assistant.width() >= 80.0 {
+            self.draw_text(
+                ctx,
+                i18n::assistant_button(self.lang),
+                &self.fmt_ui_center,
+                tb.btn_assistant,
+                if vm.dialog_assistant.open {
+                    &b.accent_primary
+                } else {
+                    &b.text_primary
+                },
+            );
+        } else {
+            self.draw_text(
+                ctx,
+                if self.lang.is_zh() { "助" } else { "A" },
+                &self.fmt_ui_center,
+                tb.btn_assistant,
+                &b.text_primary,
+            );
+        }
 
         let is_dual = vm.right.is_some();
         self.draw_icon_btn_bg(
@@ -2499,6 +2603,1447 @@ impl ScenePainter {
                 rect.bottom - 1.0,
             ),
             foreground,
+        );
+    }
+
+    /// Paints only the standalone assistant window content. It never paints the main
+    /// window chrome and is called by the assistant's own D2D renderer.
+    pub fn paint_assistant_window(
+        &mut self,
+        ctx: &ID2D1DeviceContext,
+        width_dip: f32,
+        height_dip: f32,
+        vm: &ViewModel,
+        hover: Option<AssistantHit>,
+    ) -> Result<(), PaintError> {
+        self.ensure_brushes(ctx, vm.theme)?;
+        if let Some(b) = &self.brushes {
+            // SAFETY: Called inside the assistant window's active Direct2D draw frame.
+            unsafe {
+                ctx.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+                let color = ThemeTokens::for_mode(vm.theme).colors.surface_backdrop;
+                ctx.Clear(Some(&to_d2d_color(color)));
+            }
+            self.draw_assistant_sheet(
+                ctx,
+                b,
+                width_dip,
+                height_dip,
+                vm,
+                hover.map(HitTarget::Assistant),
+            );
+        }
+        Ok(())
+    }
+
+    fn draw_assistant_sheet(
+        &self,
+        ctx: &ID2D1DeviceContext,
+        b: &ThemeBrushes,
+        width: f32,
+        height: f32,
+        vm: &ViewModel,
+        hover: Option<HitTarget>,
+    ) {
+        let ui = &vm.dialog_assistant;
+        let Some(sheet) = compute_assistant_sheet_layout(width, 0.0, height, vm) else {
+            return;
+        };
+        fill_rr(ctx, sheet.bounds, Radii::MD, &b.surface_canvas);
+        stroke_rr(ctx, sheet.bounds, Radii::MD, &b.border_strong, 1.0);
+        self.draw_text(
+            ctx,
+            i18n::assistant_title(self.lang),
+            &self.fmt_ui_title,
+            sheet.title,
+            &b.text_primary,
+        );
+        self.draw_text(
+            ctx,
+            i18n::assistant_subtitle(self.lang),
+            &self.fmt_ui_sm,
+            sheet.subtitle,
+            &b.text_secondary,
+        );
+        if hover == Some(HitTarget::Assistant(AssistantHit::Close)) {
+            fill_rr(ctx, sheet.close, Radii::XS, &b.surface_hover);
+        }
+        icons::draw_close_x(ctx, sheet.close, &b.text_secondary, 4.0);
+
+        if hover == Some(HitTarget::Assistant(AssistantHit::ToggleEnabled)) {
+            fill_rr(
+                ctx,
+                RectF::new(
+                    sheet.toggle_check.left - 4.0,
+                    sheet.toggle_check.top - 4.0,
+                    sheet.toggle_label.right,
+                    sheet.toggle_check.bottom + 4.0,
+                ),
+                Radii::XS,
+                &b.surface_hover,
+            );
+        }
+        fill_rr(ctx, sheet.toggle_check, Radii::XS, &b.surface_input);
+        stroke_rr(ctx, sheet.toggle_check, Radii::XS, &b.border_strong, 1.0);
+        if ui.enabled {
+            fill_rr(ctx, sheet.toggle_check, Radii::XS, &b.accent_primary);
+            icons::draw_check(ctx, sheet.toggle_check, &b.text_on_accent);
+        }
+        self.draw_text(
+            ctx,
+            i18n::assistant_enable_label(self.lang),
+            &self.fmt_ui_bold,
+            sheet.toggle_label,
+            &b.text_primary,
+        );
+        if !ui.enabled {
+            self.draw_text(
+                ctx,
+                i18n::assistant_disabled_help(self.lang),
+                &self.fmt_wrap_sm,
+                sheet.body,
+                &b.text_secondary,
+            );
+            return;
+        }
+
+        for (tab, rect) in &sheet.tabs {
+            let active = ui.tab == *tab;
+            if active {
+                fill_rr(ctx, *rect, Radii::SM, &b.surface_selected);
+                stroke_rr(ctx, *rect, Radii::SM, &b.accent_primary, 1.0);
+            } else if hover == Some(HitTarget::Assistant(AssistantHit::Tab(*tab))) {
+                fill_rr(ctx, *rect, Radii::SM, &b.surface_hover);
+            }
+            self.draw_text(
+                ctx,
+                i18n::assistant_tab(self.lang, *tab),
+                if active {
+                    &self.fmt_ui_bold
+                } else {
+                    &self.fmt_ui
+                },
+                *rect,
+                if active {
+                    &b.text_primary
+                } else {
+                    &b.text_secondary
+                },
+            );
+        }
+
+        match ui.tab {
+            AssistantTab::Places => {
+                let open = ui
+                    .attached
+                    .as_ref()
+                    .is_some_and(|d| d.kind == AssistantDialogKind::Open);
+                let pending = ui.dialog_pending || ui.image_loading || ui.temp_creating;
+                let label = if open {
+                    match (self.lang, pending) {
+                        (UiLang::Zh, true) => "处理中…",
+                        (UiLang::En, true) => "Preparing…",
+                        (UiLang::Zh, false) => "填入剪贴板图片    Ctrl+V",
+                        (UiLang::En, false) => "Use clipboard image    Ctrl+V",
+                    }
+                } else if ui.attached.is_some() {
+                    if self.lang.is_zh() {
+                        "另存为 · 仅跳转目录"
+                    } else {
+                        "Save As · folders only"
+                    }
+                } else if ui.enumerating {
+                    i18n::assistant_searching(self.lang)
+                } else {
+                    i18n::assistant_find_dialogs(self.lang)
+                };
+                self.draw_sheet_button(
+                    (ctx, b),
+                    sheet.enumerate,
+                    label,
+                    matches!(
+                        hover,
+                        Some(HitTarget::Assistant(
+                            AssistantHit::QuickImage | AssistantHit::EnumerateDialogs
+                        ))
+                    ),
+                    open,
+                    if ui.attached.is_some() {
+                        open && !pending
+                    } else {
+                        !ui.enumerating
+                    },
+                );
+                if ui.attached.is_some() {
+                    self.draw_sheet_button(
+                        (ctx, b),
+                        sheet.detach,
+                        i18n::assistant_detach(self.lang),
+                        hover == Some(HitTarget::Assistant(AssistantHit::Detach)),
+                        false,
+                        true,
+                    );
+                }
+                let dialog_line = if let Some(attached) = &ui.attached {
+                    i18n::assistant_attached_line(self.lang, attached)
+                } else if ui.enumerating {
+                    i18n::assistant_searching(self.lang).to_owned()
+                } else if ui.candidates.is_empty() {
+                    i18n::assistant_no_dialogs(self.lang).to_owned()
+                } else {
+                    match self.lang {
+                        UiLang::Zh => "选择下方的对话框".to_owned(),
+                        UiLang::En => "Select a dialog below".to_owned(),
+                    }
+                };
+                self.draw_text(
+                    ctx,
+                    &clip_cols(&dialog_line, (sheet.dialog_info.width() / 6.5) as usize),
+                    &self.fmt_ui_sm,
+                    sheet.dialog_info,
+                    if ui.attached.is_some() {
+                        &b.status_success
+                    } else {
+                        &b.text_secondary
+                    },
+                );
+                for (index, rect) in &sheet.candidate_rows {
+                    let Some(candidate) = ui.candidates.get(*index) else {
+                        continue;
+                    };
+                    if hover == Some(HitTarget::Assistant(AssistantHit::DialogCandidate(*index))) {
+                        fill_rr(ctx, *rect, Radii::XS, &b.surface_hover);
+                    }
+                    let line = match self.lang {
+                        UiLang::Zh => format!(
+                            "{} · {} ({}) · {}",
+                            candidate.title,
+                            if candidate.process_name.is_empty() {
+                                "未知进程"
+                            } else {
+                                candidate.process_name.as_str()
+                            },
+                            candidate.pid,
+                            i18n::assistant_dialog_kind(self.lang, candidate.kind)
+                        ),
+                        UiLang::En => format!(
+                            "{} · {} ({}) · {}",
+                            candidate.title,
+                            if candidate.process_name.is_empty() {
+                                "unknown process"
+                            } else {
+                                candidate.process_name.as_str()
+                            },
+                            candidate.pid,
+                            i18n::assistant_dialog_kind(self.lang, candidate.kind)
+                        ),
+                    };
+                    self.draw_text(ctx, &line, &self.fmt_ui_sm, *rect, &b.text_primary);
+                }
+                self.draw_text(
+                    ctx,
+                    i18n::assistant_places_title(self.lang),
+                    &self.fmt_ui_sm,
+                    sheet.places_title,
+                    &b.text_secondary,
+                );
+                for (index, rect) in &sheet.place_rows {
+                    let Some(place) = ui.places.get(*index) else {
+                        continue;
+                    };
+                    if ui.selected_place == Some(*index) {
+                        fill_rr(ctx, *rect, Radii::XS, &b.surface_selected);
+                    } else if hover == Some(HitTarget::Assistant(AssistantHit::Place(*index))) {
+                        fill_rr(ctx, *rect, Radii::XS, &b.surface_hover);
+                    }
+                    let pane_label = match (self.lang.is_zh(), place.pane) {
+                        (true, PaneId::Left) => "左栏",
+                        (true, PaneId::Right) => "右栏",
+                        (false, PaneId::Left) => "Left",
+                        (false, PaneId::Right) => "Right",
+                    };
+                    let line = format!("{pane_label}  ·  {}", place.path.as_canonical_string());
+                    let mut label = *rect;
+                    if ui.attached.is_some() {
+                        label.right -= 80.0;
+                        let jump = RectF::new(
+                            rect.right - 74.0,
+                            rect.top + 1.0,
+                            rect.right,
+                            rect.bottom - 1.0,
+                        );
+                        let over =
+                            hover == Some(HitTarget::Assistant(AssistantHit::JumpToPlace(*index)));
+                        if over {
+                            fill_rr(ctx, jump, Radii::XS, &b.surface_selected);
+                        }
+                        self.draw_text(
+                            ctx,
+                            if self.lang.is_zh() {
+                                "跳转"
+                            } else {
+                                "Go here"
+                            },
+                            &self.fmt_ui_center,
+                            jump,
+                            if pending {
+                                &b.text_muted
+                            } else {
+                                &b.accent_primary
+                            },
+                        );
+                    }
+                    self.draw_text(
+                        ctx,
+                        &clip_cols(&line, (label.width() / 6.8) as usize),
+                        &self.fmt_ui_sm,
+                        label,
+                        &b.text_primary,
+                    );
+                }
+                let has_place = ui.selected_place.is_some();
+                self.draw_sheet_button(
+                    (ctx, b),
+                    sheet.load_place,
+                    i18n::assistant_load_place(self.lang),
+                    hover == Some(HitTarget::Assistant(AssistantHit::LoadPlace)),
+                    false,
+                    has_place && !ui.browse.loading,
+                );
+                let can_navigate = has_place && ui.attached.is_some() && !ui.dialog_pending;
+                self.draw_sheet_button(
+                    (ctx, b),
+                    sheet.navigate_place,
+                    i18n::assistant_navigate_place(self.lang),
+                    hover == Some(HitTarget::Assistant(AssistantHit::NavigateSelectedPlace)),
+                    true,
+                    can_navigate,
+                );
+                self.draw_sheet_button(
+                    (ctx, b),
+                    sheet.copy_place,
+                    i18n::assistant_copy_place(self.lang),
+                    hover == Some(HitTarget::Assistant(AssistantHit::CopySelectedPlacePath)),
+                    false,
+                    has_place,
+                );
+                self.draw_sheet_button(
+                    (ctx, b),
+                    sheet.load_recent,
+                    i18n::assistant_load_recent(self.lang),
+                    hover == Some(HitTarget::Assistant(AssistantHit::LoadRecent)),
+                    false,
+                    !ui.browse.loading,
+                );
+
+                let header_text = match (&ui.browse.path, ui.browse.is_recent) {
+                    (Some(path), false) => format!(
+                        "{}  {}",
+                        i18n::assistant_browse_header(self.lang, false),
+                        path
+                    ),
+                    (_, true) => i18n::assistant_browse_header(self.lang, true).to_owned(),
+                    _ => i18n::assistant_browse_header(self.lang, false).to_owned(),
+                };
+                self.draw_text(
+                    ctx,
+                    &clip_cols(&header_text, (sheet.browse_header.width() / 7.0) as usize),
+                    &self.fmt_ui_sm,
+                    sheet.browse_header,
+                    &b.text_secondary,
+                );
+                if ui.browse.loading {
+                    self.draw_text(
+                        ctx,
+                        match self.lang {
+                            UiLang::Zh => "正在只读列出文件…",
+                            UiLang::En => "Listing files (read-only)…",
+                        },
+                        &self.fmt_ui_sm,
+                        RectF::new(
+                            sheet.browse_header.left,
+                            sheet.browse_header.bottom + 4.0,
+                            sheet.browse_header.right,
+                            sheet.browse_header.bottom + 24.0,
+                        ),
+                        &b.accent_primary,
+                    );
+                } else if ui.browse.files.is_empty() {
+                    self.draw_text(
+                        ctx,
+                        i18n::assistant_browse_empty(self.lang),
+                        &self.fmt_wrap_sm,
+                        RectF::new(
+                            sheet.browse_header.left,
+                            sheet.browse_header.bottom + 4.0,
+                            sheet.body.right,
+                            sheet.browse_header.bottom + 58.0,
+                        ),
+                        &b.text_secondary,
+                    );
+                }
+                for (index, rect) in &sheet.browse_rows {
+                    let Some(file) = ui.browse.files.get(*index) else {
+                        continue;
+                    };
+                    if ui.browse.selected_file == Some(*index) {
+                        fill_rr(ctx, *rect, Radii::XS, &b.surface_selected);
+                    } else if hover == Some(HitTarget::Assistant(AssistantHit::BrowseFile(*index)))
+                    {
+                        fill_rr(ctx, *rect, Radii::XS, &b.surface_hover);
+                    }
+                    // The folder is already in the header. Repeating the full path
+                    // on narrow rows would crowd out the name and size.
+                    let wide = rect.width() >= 600.0;
+                    let size_rect =
+                        RectF::new(rect.right - 80.0, rect.top, rect.right - 4.0, rect.bottom);
+                    let name_rect = RectF::new(
+                        rect.left + 6.0,
+                        rect.top,
+                        if wide {
+                            rect.left + rect.width() * 0.45
+                        } else {
+                            size_rect.left - 6.0
+                        },
+                        rect.bottom,
+                    );
+                    self.draw_text(
+                        ctx,
+                        &clip_cols(&file.name, (name_rect.width() / 7.2) as usize),
+                        &self.fmt_ui_sm,
+                        name_rect,
+                        &b.text_primary,
+                    );
+                    if wide {
+                        let path_rect = RectF::new(
+                            name_rect.right + 6.0,
+                            rect.top,
+                            size_rect.left - 6.0,
+                            rect.bottom,
+                        );
+                        self.draw_text(
+                            ctx,
+                            &clip_cols(&file.path, (path_rect.width() / 7.2) as usize),
+                            &self.fmt_ui_sm,
+                            path_rect,
+                            &b.text_muted,
+                        );
+                    }
+                    self.draw_text(
+                        ctx,
+                        &format_size(file.size),
+                        &self.fmt_ui_sm,
+                        size_rect,
+                        &b.text_secondary,
+                    );
+                }
+                let page_text = if ui.browse.files.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        "{}/{}{}",
+                        ui.browse.page + 1,
+                        ui.browse.page_count(),
+                        if ui.browse.truncated { " +" } else { "" }
+                    )
+                };
+                self.draw_text(
+                    ctx,
+                    &clip_cols(&page_text, 80),
+                    &self.fmt_ui_sm,
+                    sheet.browse_page,
+                    &b.text_secondary,
+                );
+                self.draw_sheet_button(
+                    (ctx, b),
+                    sheet.browse_prev,
+                    i18n::compare_prev_page(self.lang),
+                    hover == Some(HitTarget::Assistant(AssistantHit::BrowsePrev)),
+                    false,
+                    ui.browse.page > 0,
+                );
+                self.draw_sheet_button(
+                    (ctx, b),
+                    sheet.browse_next,
+                    i18n::compare_next_page(self.lang),
+                    hover == Some(HitTarget::Assistant(AssistantHit::BrowseNext)),
+                    false,
+                    ui.browse.page.saturating_add(1) < ui.browse.page_count(),
+                );
+                self.draw_sheet_button(
+                    (ctx, b),
+                    sheet.add_staged,
+                    i18n::assistant_add_staged(self.lang),
+                    hover == Some(HitTarget::Assistant(AssistantHit::AddSelectedToStaging)),
+                    true,
+                    ui.browse.selected_file.is_some(),
+                );
+            }
+            AssistantTab::Staging => {
+                self.draw_text(
+                    ctx,
+                    i18n::assistant_staging_hint(self.lang),
+                    &self.fmt_wrap_sm,
+                    RectF::new(
+                        sheet.body.left,
+                        sheet.body.bottom - 64.0,
+                        sheet.body.right,
+                        sheet.body.bottom - 4.0,
+                    ),
+                    &b.text_secondary,
+                );
+                if ui.staging.is_empty() {
+                    self.draw_text(
+                        ctx,
+                        i18n::assistant_staging_empty(self.lang),
+                        &self.fmt_ui,
+                        RectF::new(
+                            sheet.body.left,
+                            sheet.body.top + 4.0,
+                            sheet.body.right,
+                            sheet.body.top + 28.0,
+                        ),
+                        &b.text_secondary,
+                    );
+                }
+                for (index, rect) in &sheet.staging_rows {
+                    let Some(item) = ui.staging.get(*index) else {
+                        continue;
+                    };
+                    if ui.selected_staged == Some(*index) {
+                        fill_rr(ctx, *rect, Radii::XS, &b.surface_selected);
+                    } else if hover == Some(HitTarget::Assistant(AssistantHit::Staged(*index))) {
+                        fill_rr(ctx, *rect, Radii::XS, &b.surface_hover);
+                    }
+                    let state_label = match (self.lang.is_zh(), item.valid) {
+                        (true, None) => "未检查",
+                        (true, Some(true)) => "有效",
+                        (true, Some(false)) => "失效",
+                        (false, None) => "unchecked",
+                        (false, Some(true)) => "valid",
+                        (false, Some(false)) => "missing",
+                    };
+                    let clash = if item.name_clash {
+                        if self.lang.is_zh() {
+                            " · 同名"
+                        } else {
+                            " · same name"
+                        }
+                    } else {
+                        ""
+                    };
+                    let line = format!(
+                        "{} · {} · {}{} · {}",
+                        item.name,
+                        format_size(item.size),
+                        state_label,
+                        clash,
+                        item.path
+                    );
+                    self.draw_text(
+                        ctx,
+                        &clip_cols(&line, (rect.width() / 6.5) as usize),
+                        &self.fmt_ui_sm,
+                        *rect,
+                        if item.valid == Some(false) {
+                            &b.status_danger
+                        } else {
+                            &b.text_primary
+                        },
+                    );
+                }
+                let has_selection = ui.selected_staged.is_some();
+                self.draw_sheet_button(
+                    (ctx, b),
+                    sheet.remove_staged,
+                    i18n::assistant_remove_staged(self.lang),
+                    hover == Some(HitTarget::Assistant(AssistantHit::RemoveStaged)),
+                    false,
+                    has_selection && !ui.staging.is_empty(),
+                );
+                self.draw_sheet_button(
+                    (ctx, b),
+                    sheet.clear_staged,
+                    i18n::assistant_clear_staged(self.lang),
+                    hover == Some(HitTarget::Assistant(AssistantHit::ClearStaged)),
+                    false,
+                    !ui.staging.is_empty(),
+                );
+                self.draw_sheet_button(
+                    (ctx, b),
+                    sheet.recheck_staged,
+                    i18n::assistant_recheck_staged(self.lang),
+                    hover == Some(HitTarget::Assistant(AssistantHit::RecheckStaged)),
+                    false,
+                    !ui.staging.is_empty() && !ui.staging_checking,
+                );
+                self.draw_sheet_button(
+                    (ctx, b),
+                    sheet.drag_staged,
+                    i18n::assistant_drag_staged(self.lang),
+                    hover == Some(HitTarget::Assistant(AssistantHit::DragStaged)),
+                    false,
+                    !ui.staging.is_empty(),
+                );
+                self.draw_sheet_button(
+                    (ctx, b),
+                    sheet.fill_staged,
+                    i18n::assistant_fill_staged(self.lang),
+                    hover == Some(HitTarget::Assistant(AssistantHit::FillSelectedStaged)),
+                    false,
+                    has_selection
+                        && ui
+                            .attached
+                            .as_ref()
+                            .is_some_and(|dialog| dialog.kind == AssistantDialogKind::Open),
+                );
+            }
+            AssistantTab::Image => {
+                self.draw_sheet_button(
+                    (ctx, b),
+                    sheet.paste_image,
+                    i18n::assistant_image_paste(self.lang),
+                    hover == Some(HitTarget::Assistant(AssistantHit::PasteImage)),
+                    true,
+                    !ui.image_loading,
+                );
+                fill_rr(ctx, sheet.preview, Radii::SM, &b.surface_input);
+                stroke_rr(ctx, sheet.preview, Radii::SM, &b.border_subtle, 1.0);
+                if let Some(image) = &ui.image_preview {
+                    let image = &image.preview;
+                    let (width, height) = (image.width, image.height);
+                    if width > 0
+                        && height > 0
+                        && width <= 640
+                        && height <= 640
+                        && image.bgra.len() == (width * height * 4) as usize
+                    {
+                        use windows::Win32::Graphics::Direct2D::Common::{
+                            D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT, D2D_SIZE_U,
+                        };
+                        use windows::Win32::Graphics::Direct2D::{
+                            D2D1_BITMAP_PROPERTIES1, D2D1_INTERPOLATION_MODE_LINEAR,
+                        };
+                        use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+                        let props = D2D1_BITMAP_PROPERTIES1 {
+                            pixelFormat: D2D1_PIXEL_FORMAT {
+                                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                            },
+                            dpiX: 96.0,
+                            dpiY: 96.0,
+                            ..Default::default()
+                        };
+                        let space = sheet.preview.inset(8.0, 8.0);
+                        let scale =
+                            (space.width() / width as f32).min(space.height() / height as f32);
+                        let left = space.left + (space.width() - scale * width as f32) * 0.5;
+                        let top = space.top + (space.height() - scale * height as f32) * 0.5;
+                        let dest = to_d2d_rect(RectF::new(
+                            left,
+                            top,
+                            left + width as f32 * scale,
+                            top + height as f32 * scale,
+                        ));
+                        // SAFETY: dimensions and byte count were checked above. Direct2D
+                        // copies from this immutable buffer during the draw call.
+                        unsafe {
+                            if let Ok(bitmap) = ctx.CreateBitmap(
+                                D2D_SIZE_U { width, height },
+                                Some(image.bgra.as_ptr().cast()),
+                                width * 4,
+                                &props,
+                            ) {
+                                ctx.DrawBitmap(
+                                    &bitmap,
+                                    Some(&dest),
+                                    1.0,
+                                    D2D1_INTERPOLATION_MODE_LINEAR,
+                                    None,
+                                    None,
+                                );
+                            }
+                        }
+                    }
+                } else {
+                    self.draw_text(
+                        ctx,
+                        if ui.image_loading {
+                            match self.lang {
+                                UiLang::Zh => "正在解码并限制图片尺寸…",
+                                UiLang::En => "Decoding within the image limits…",
+                            }
+                        } else {
+                            i18n::assistant_image_empty(self.lang)
+                        },
+                        &self.fmt_wrap_sm,
+                        sheet.preview.inset(12.0, 12.0),
+                        &b.text_secondary,
+                    );
+                }
+                if let Some(image) = &ui.image_preview {
+                    let info = match self.lang {
+                        UiLang::Zh => format!(
+                            "{} × {} px  ·  PNG {} 字节",
+                            image.width, image.height, image.png_len
+                        ),
+                        UiLang::En => format!(
+                            "{} × {} px  ·  PNG {} bytes",
+                            image.width, image.height, image.png_len
+                        ),
+                    };
+                    let info = format!("{info}\n{}", i18n::assistant_image_note(self.lang));
+                    self.draw_text(
+                        ctx,
+                        &info,
+                        &self.fmt_wrap_sm,
+                        sheet.image_info,
+                        &b.text_primary,
+                    );
+                }
+                self.draw_sheet_button(
+                    (ctx, b),
+                    sheet.generate_png,
+                    i18n::assistant_generate_png(self.lang),
+                    hover == Some(HitTarget::Assistant(AssistantHit::GenerateTempPng)),
+                    true,
+                    ui.image_preview.is_some() && !ui.temp_creating,
+                );
+                let temp_line = if let Some(temp) = &ui.temp_png {
+                    temp.name.clone()
+                } else if ui.temp_creating {
+                    match self.lang {
+                        UiLang::Zh => "正在写入唯一命名的临时 PNG…".to_owned(),
+                        UiLang::En => "Writing a uniquely named temporary PNG…".to_owned(),
+                    }
+                } else {
+                    i18n::assistant_temp_missing(self.lang).to_owned()
+                };
+                self.draw_text(
+                    ctx,
+                    &clip_cols(&temp_line, 41),
+                    &self.fmt_ui_sm,
+                    sheet.temp_info,
+                    if ui.temp_png.is_some() {
+                        &b.status_success
+                    } else {
+                        &b.text_secondary
+                    },
+                );
+                self.draw_sheet_button(
+                    (ctx, b),
+                    sheet.drag_temp,
+                    i18n::assistant_drag_temp(self.lang),
+                    hover == Some(HitTarget::Assistant(AssistantHit::DragTempPng)),
+                    false,
+                    ui.temp_png.is_some(),
+                );
+                self.draw_sheet_button(
+                    (ctx, b),
+                    sheet.use_temp,
+                    i18n::assistant_use_temp(self.lang),
+                    hover == Some(HitTarget::Assistant(AssistantHit::UseTempPng)),
+                    false,
+                    ui.temp_png.is_some()
+                        && ui
+                            .attached
+                            .as_ref()
+                            .is_some_and(|dialog| dialog.kind == AssistantDialogKind::Open),
+                );
+                self.draw_sheet_button(
+                    (ctx, b),
+                    sheet.discard_image,
+                    i18n::assistant_discard_image(self.lang),
+                    hover == Some(HitTarget::Assistant(AssistantHit::DiscardImage)),
+                    false,
+                    ui.image_preview.is_some() || ui.temp_png.is_some(),
+                );
+            }
+        }
+
+        let (footer_text, footer_brush) = if let Some(error) = &ui.error {
+            let msg = if self.lang.is_zh() && error.contains("clipboard has no image") {
+                "剪贴板里没有图片，请先截图或复制图片。".to_owned()
+            } else if self.lang.is_zh() && error.to_ascii_lowercase().contains("address bar") {
+                "无法访问地址栏，请复制目录路径后手动粘贴。".to_owned()
+            } else {
+                error.clone()
+            };
+            (msg, &b.status_danger)
+        } else if let Some(notice) = &ui.notice {
+            if notice == "Please confirm Open/Save yourself." {
+                (
+                    if self.lang.is_zh() {
+                        "操作完成，请在原对话框确认。"
+                    } else {
+                        "Ready. Confirm in the file dialog."
+                    }
+                    .to_owned(),
+                    &b.status_success,
+                )
+            } else if self.lang.is_zh() && notice.contains("dialog closed") {
+                ("原对话框已关闭，请重新连接。".to_owned(), &b.status_warning)
+            } else {
+                (notice.clone(), &b.status_warning)
+            }
+        } else if ui.attaching {
+            (
+                match self.lang {
+                    UiLang::Zh => "正在验证并连接所选对话框…".to_owned(),
+                    UiLang::En => "Validating and attaching the selected dialog…".to_owned(),
+                },
+                &b.accent_primary,
+            )
+        } else if ui.dialog_pending {
+            (
+                match self.lang {
+                    UiLang::Zh => "正在应用；不会点击打开、保存或发送。".to_owned(),
+                    UiLang::En => "Applying; Open, Save and Send are never clicked.".to_owned(),
+                },
+                &b.accent_primary,
+            )
+        } else if let Some(error) = &ui.browse.error {
+            (error.clone(), &b.status_danger)
+        } else if ui.staging_checking {
+            (
+                match self.lang {
+                    UiLang::Zh => "正在重新检查暂存路径…".to_owned(),
+                    UiLang::En => "Rechecking staged paths…".to_owned(),
+                },
+                &b.accent_primary,
+            )
+        } else if ui.tab == AssistantTab::Image {
+            (
+                i18n::assistant_temp_note(self.lang).to_owned(),
+                &b.text_secondary,
+            )
+        } else {
+            (
+                i18n::assistant_action_confirm_note(self.lang).to_owned(),
+                &b.text_secondary,
+            )
+        };
+        self.draw_text(
+            ctx,
+            &clip_cols(&footer_text, (sheet.footer.width() / 6.5) as usize),
+            &self.fmt_ui_sm,
+            sheet.footer,
+            footer_brush,
+        );
+    }
+
+    fn draw_sheet_button(
+        &self,
+        (ctx, b): (&ID2D1DeviceContext, &ThemeBrushes),
+        rect: RectF,
+        label: &str,
+        hovered: bool,
+        primary: bool,
+        enabled: bool,
+    ) {
+        if primary && enabled {
+            fill_rr(ctx, rect, Radii::SM, &b.accent_primary);
+        } else {
+            if hovered && enabled {
+                fill_rr(ctx, rect, Radii::SM, &b.surface_hover);
+            }
+            stroke_rr(ctx, rect, Radii::SM, &b.border_subtle, 1.0);
+        }
+        let fg = if !enabled {
+            &b.text_muted
+        } else if primary {
+            &b.text_on_accent
+        } else {
+            &b.text_primary
+        };
+        self.draw_text(ctx, label, &self.fmt_ui_center, rect, fg);
+    }
+
+    fn draw_compare_sheet(
+        &self,
+        ctx: &ID2D1DeviceContext,
+        b: &ThemeBrushes,
+        layout: &WindowLayout,
+        vm: &ViewModel,
+        hover: Option<HitTarget>,
+    ) {
+        let Some(ui) = vm.compare.as_ref() else {
+            return;
+        };
+        let Some(sheet) = compute_compare_sheet_layout(
+            layout.width,
+            layout.height,
+            layout.toolbar.bounds.bottom,
+            layout.status_bar.bounds.top,
+            vm,
+        ) else {
+            return;
+        };
+        fill_rr(ctx, sheet.bounds, Radii::MD, &b.surface_canvas);
+        stroke_rr(ctx, sheet.bounds, Radii::MD, &b.border_strong, 1.0);
+        self.draw_text(
+            ctx,
+            i18n::compare_title(self.lang),
+            &self.fmt_ui_title,
+            sheet.title,
+            &b.text_primary,
+        );
+        self.draw_text(
+            ctx,
+            i18n::compare_subtitle(self.lang),
+            &self.fmt_ui_sm,
+            sheet.subtitle,
+            &b.text_secondary,
+        );
+        if hover == Some(HitTarget::Compare(CompareHit::Close)) {
+            fill_rr(ctx, sheet.close, Radii::XS, &b.surface_hover);
+        }
+        icons::draw_close_x(ctx, sheet.close, &b.text_secondary, 4.0);
+
+        let (source_label, target_label) = match (self.lang.is_zh(), ui.source_pane) {
+            (true, PaneId::Left) => ("源 · 左栏", "目标 · 右栏"),
+            (true, PaneId::Right) => ("源 · 右栏", "目标 · 左栏"),
+            (false, PaneId::Left) => ("SOURCE · LEFT", "TARGET · RIGHT"),
+            (false, PaneId::Right) => ("SOURCE · RIGHT", "TARGET · LEFT"),
+        };
+        for (rect, label, path) in [
+            (sheet.source_box, source_label, ui.source_root.as_str()),
+            (sheet.target_box, target_label, ui.target_root.as_str()),
+        ] {
+            fill_rr(ctx, rect, Radii::SM, &b.surface_input);
+            stroke_rr(ctx, rect, Radii::SM, &b.border_subtle, 1.0);
+            let label_rect = RectF::new(
+                rect.left + 10.0,
+                rect.top + 4.0,
+                rect.right - 10.0,
+                rect.top + 18.0,
+            );
+            let path_rect = RectF::new(
+                rect.left + 10.0,
+                rect.top + 18.0,
+                rect.right - 10.0,
+                rect.bottom - 4.0,
+            );
+            self.draw_text(ctx, label, &self.fmt_ui_sm, label_rect, &b.text_muted);
+            self.draw_text(ctx, path, &self.fmt_ui, path_rect, &b.text_primary);
+        }
+        icons::draw_arrow_right(ctx, sheet.arrow, &b.accent_primary);
+        if hover == Some(HitTarget::Compare(CompareHit::Swap)) {
+            fill_rr(ctx, sheet.swap, Radii::SM, &b.surface_hover);
+        }
+        stroke_rr(ctx, sheet.swap, Radii::SM, &b.border_subtle, 1.0);
+        icons::draw_swap(ctx, sheet.swap, &b.text_primary);
+        self.draw_text(
+            ctx,
+            i18n::compare_question(self.lang, ui.source_pane == PaneId::Left),
+            &self.fmt_ui_bold,
+            sheet.question,
+            &b.text_primary,
+        );
+
+        let busy = ui.phase.is_busy();
+        let scan_enabled = !busy && ui.phase != ComparePhase::Blocked;
+        let scan_label = if ui.result.is_some() {
+            i18n::compare_scan_again_button(self.lang)
+        } else {
+            i18n::compare_scan_button(self.lang)
+        };
+        self.draw_sheet_button(
+            (ctx, b),
+            sheet.scan,
+            scan_label,
+            hover == Some(HitTarget::Compare(CompareHit::Scan)),
+            true,
+            scan_enabled,
+        );
+        if let Some(cancel) = sheet.cancel_scan {
+            self.draw_sheet_button(
+                (ctx, b),
+                cancel,
+                i18n::compare_cancel_button(self.lang),
+                hover == Some(HitTarget::Compare(CompareHit::CancelScan)),
+                false,
+                true,
+            );
+        }
+        if hover == Some(HitTarget::Compare(CompareHit::ToggleUnmatched)) {
+            fill_rr(ctx, sheet.filter_toggle, Radii::XS, &b.surface_hover);
+        }
+        let check = RectF::new(
+            sheet.filter_toggle.left + 4.0,
+            sheet.filter_toggle.top + 7.0,
+            sheet.filter_toggle.left + 20.0,
+            sheet.filter_toggle.top + 23.0,
+        );
+        fill_rr(ctx, check, Radii::XS, &b.surface_input);
+        stroke_rr(ctx, check, Radii::XS, &b.border_strong, 1.0);
+        if ui.filter_unmatched {
+            fill_rr(ctx, check, Radii::XS, &b.accent_primary);
+            icons::draw_check(ctx, check, &b.text_on_accent);
+        }
+        self.draw_text(
+            ctx,
+            i18n::compare_filter_unmatched(self.lang),
+            &self.fmt_ui,
+            RectF::new(
+                check.right + 6.0,
+                sheet.filter_toggle.top,
+                sheet.filter_toggle.right,
+                sheet.filter_toggle.bottom,
+            ),
+            &b.text_primary,
+        );
+
+        if let (Some(stage), true) = (ui.progress.stage, busy) {
+            self.draw_text(
+                ctx,
+                &i18n::compare_progress_line(self.lang, stage, ui.progress.entries),
+                &self.fmt_ui_sm,
+                sheet.status,
+                &b.accent_primary,
+            );
+        } else if let Some(result) = &ui.result {
+            self.draw_text(
+                ctx,
+                &i18n::compare_counts_line(self.lang, &result.counts),
+                &self.fmt_ui_sm,
+                sheet.status,
+                if result.counts.total > result.counts.matched() {
+                    &b.status_warning
+                } else {
+                    &b.status_success
+                },
+            );
+        }
+
+        for (category, rect) in &sheet.category_tabs {
+            let selected = ui.category == *category;
+            let hovered = hover == Some(HitTarget::Compare(CompareHit::Category(*category)));
+            if selected {
+                fill_rr(ctx, *rect, Radii::SM, &b.surface_selected);
+                stroke_rr(ctx, *rect, Radii::SM, &b.accent_primary, 1.0);
+            } else if hovered {
+                fill_rr(ctx, *rect, Radii::SM, &b.surface_hover);
+            }
+            let label = match category {
+                Some(category) => i18n::compare_category(self.lang, *category).to_owned(),
+                None => i18n::compare_all_tab(self.lang).to_owned(),
+            };
+            self.draw_text(
+                ctx,
+                &label,
+                if selected {
+                    &self.fmt_ui_bold
+                } else {
+                    &self.fmt_ui
+                },
+                *rect,
+                if selected {
+                    &b.text_primary
+                } else {
+                    &b.text_secondary
+                },
+            );
+        }
+
+        if sheet.rows.is_empty() {
+            let placeholder = if ui.result.is_some() {
+                match self.lang {
+                    UiLang::Zh => "当前筛选下没有条目".to_owned(),
+                    UiLang::En => "No rows match the current filter".to_owned(),
+                }
+            } else if ui.phase == ComparePhase::Blocked {
+                ui.block_reason
+                    .map(|reason| i18n::compare_block_reason(self.lang, reason).to_owned())
+                    .unwrap_or_default()
+            } else {
+                i18n::compare_phase_label(self.lang, ui.phase).to_owned()
+            };
+            self.draw_text(
+                ctx,
+                &placeholder,
+                &self.fmt_ui,
+                sheet.empty_text,
+                &b.text_secondary,
+            );
+        }
+        for (index, rect) in &sheet.rows {
+            let Some(row) = ui
+                .result
+                .as_ref()
+                .and_then(|result| result.rows.get(*index))
+            else {
+                continue;
+            };
+            if ui.selected_row == Some(*index) {
+                fill_rr(ctx, *rect, Radii::XS, &b.surface_selected);
+            } else if hover == Some(HitTarget::Compare(CompareHit::Row(*index))) {
+                fill_rr(ctx, *rect, Radii::XS, &b.surface_hover);
+            }
+            let left_rect = RectF::new(
+                rect.left + 8.0,
+                rect.top,
+                rect.left + rect.width() * 0.45,
+                rect.bottom,
+            );
+            let right_rect = RectF::new(
+                left_rect.right + 6.0,
+                rect.top,
+                rect.right - 108.0,
+                rect.bottom,
+            );
+            let cat_rect = RectF::new(rect.right - 104.0, rect.top, rect.right - 6.0, rect.bottom);
+            self.draw_text(ctx, &row.path, &self.fmt_ui_sm, left_rect, &b.text_primary);
+            let end = row
+                .target
+                .as_deref()
+                .map(str::to_owned)
+                .unwrap_or_else(|| "—".to_owned());
+            let end = if row.other_match_count > 0 && row.target.is_some() {
+                format!("{end} (+{})", row.other_match_count)
+            } else {
+                end
+            };
+            self.draw_text(ctx, &end, &self.fmt_ui_sm, right_rect, &b.text_secondary);
+            let (brush, label) = match row.category {
+                CompareCategory::Same => (
+                    &b.status_success,
+                    i18n::compare_category(self.lang, row.category),
+                ),
+                CompareCategory::Relocated => (
+                    &b.accent_primary,
+                    i18n::compare_category(self.lang, row.category),
+                ),
+                CompareCategory::Different => (
+                    &b.status_warning,
+                    i18n::compare_category(self.lang, row.category),
+                ),
+                CompareCategory::Missing => (
+                    &b.status_danger,
+                    i18n::compare_category(self.lang, row.category),
+                ),
+                CompareCategory::Unknown => (
+                    &b.text_muted,
+                    i18n::compare_category(self.lang, row.category),
+                ),
+            };
+            self.draw_text(ctx, label, &self.fmt_ui_sm, cat_rect, brush);
+        }
+
+        let page_label = match self.lang {
+            UiLang::Zh => format!(
+                "第 {}/{} 页 · 共 {} 条",
+                ui.page.saturating_add(1),
+                ui.page_count(),
+                ui.filtered_rows().len()
+            ),
+            UiLang::En => format!(
+                "Page {}/{} · {} rows",
+                ui.page.saturating_add(1),
+                ui.page_count(),
+                ui.filtered_rows().len()
+            ),
+        };
+        self.draw_text(
+            ctx,
+            &page_label,
+            &self.fmt_ui_sm,
+            sheet.page_label,
+            &b.text_secondary,
+        );
+        self.draw_sheet_button(
+            (ctx, b),
+            sheet.prev_page,
+            i18n::compare_prev_page(self.lang),
+            hover == Some(HitTarget::Compare(CompareHit::PrevPage)),
+            false,
+            ui.page > 0,
+        );
+        self.draw_sheet_button(
+            (ctx, b),
+            sheet.next_page,
+            i18n::compare_next_page(self.lang),
+            hover == Some(HitTarget::Compare(CompareHit::NextPage)),
+            false,
+            ui.page.saturating_add(1) < ui.page_count(),
+        );
+
+        let detail_right = sheet.locate_source.left - 8.0;
+        if let Some(row) = ui.selected() {
+            let detail = match self.lang {
+                UiLang::Zh => format!(
+                    "{} · 源 {} · 目标 {}",
+                    i18n::compare_category(self.lang, row.category),
+                    row.path,
+                    row.target.as_deref().unwrap_or("—")
+                ),
+                UiLang::En => format!(
+                    "{} · source {} · target {}",
+                    i18n::compare_category(self.lang, row.category),
+                    row.path,
+                    row.target.as_deref().unwrap_or("—")
+                ),
+            };
+            self.draw_text(
+                ctx,
+                &detail,
+                &self.fmt_ui_sm,
+                RectF::new(
+                    sheet.detail.left,
+                    sheet.detail.top + 6.0,
+                    detail_right,
+                    sheet.detail.bottom,
+                ),
+                &b.text_primary,
+            );
+            if let Some(unknown) = row.unknown {
+                self.draw_text(
+                    ctx,
+                    i18n::compare_unknown_note(self.lang, unknown),
+                    &self.fmt_ui_sm,
+                    RectF::new(
+                        sheet.detail.left,
+                        sheet.detail.top + 22.0,
+                        detail_right,
+                        sheet.detail.bottom,
+                    ),
+                    &b.text_secondary,
+                );
+            } else if row.same_identity {
+                self.draw_text(
+                    ctx,
+                    i18n::compare_same_identity_note(self.lang),
+                    &self.fmt_ui_sm,
+                    RectF::new(
+                        sheet.detail.left,
+                        sheet.detail.top + 22.0,
+                        detail_right,
+                        sheet.detail.bottom,
+                    ),
+                    &b.status_warning,
+                );
+            }
+            self.draw_sheet_button(
+                (ctx, b),
+                sheet.locate_source,
+                i18n::compare_locate_source_button(self.lang),
+                hover == Some(HitTarget::Compare(CompareHit::LocateSource)),
+                false,
+                true,
+            );
+            self.draw_sheet_button(
+                (ctx, b),
+                sheet.locate_target,
+                i18n::compare_locate_target_button(self.lang),
+                hover == Some(HitTarget::Compare(CompareHit::LocateTarget)),
+                false,
+                row.target.is_some(),
+            );
+        } else {
+            let detail = i18n::compare_no_cleanup_warning(self.lang).to_owned();
+            self.draw_text(
+                ctx,
+                &detail,
+                &self.fmt_ui_sm,
+                RectF::new(
+                    sheet.detail.left,
+                    sheet.detail.top + 6.0,
+                    sheet.detail.right,
+                    sheet.detail.bottom,
+                ),
+                &b.status_warning,
+            );
+            if let Some(result) = &ui.result {
+                if !result.shared_targets.is_empty() {
+                    self.draw_text(
+                        ctx,
+                        &i18n::compare_shared_warning(self.lang, result.shared_targets.len()),
+                        &self.fmt_ui_sm,
+                        RectF::new(
+                            sheet.detail.left,
+                            sheet.detail.top + 22.0,
+                            sheet.detail.right,
+                            sheet.detail.bottom,
+                        ),
+                        &b.status_warning,
+                    );
+                }
+            }
+        }
+
+        fill_rr(ctx, sheet.plan_box, Radii::SM, &b.surface_elevated);
+        stroke_rr(ctx, sheet.plan_box, Radii::SM, &b.border_subtle, 1.0);
+        fill_rr(ctx, sheet.output_field, Radii::XS, &b.surface_input);
+        stroke_rr(ctx, sheet.output_field, Radii::XS, &b.border_subtle, 1.0);
+        let output_text = if ui.output_path.is_empty() {
+            i18n::compare_output_hint(self.lang).to_owned()
+        } else {
+            format!("{}|", ui.output_path)
+        };
+        self.draw_text(
+            ctx,
+            &output_text,
+            &self.fmt_ui_sm,
+            sheet.output_field,
+            if ui.output_path.is_empty() {
+                &b.text_muted
+            } else {
+                &b.text_primary
+            },
+        );
+        let plan_enabled = ui.result.is_some()
+            && !busy
+            && !matches!(ui.phase, ComparePhase::Blocked | ComparePhase::Scanning);
+        self.draw_sheet_button(
+            (ctx, b),
+            sheet.plan_button,
+            i18n::compare_plan_button(self.lang),
+            hover == Some(HitTarget::Compare(CompareHit::PlanStart)),
+            false,
+            plan_enabled,
+        );
+
+        let mut lines: Vec<String> = Vec::new();
+        if let Some(plan) = &ui.plan {
+            lines.push(i18n::compare_plan_summary(self.lang, plan));
+            let detail_lines = ui.plan_detail_len();
+            let page_suffix = if detail_lines == 0 {
+                String::new()
+            } else {
+                match self.lang {
+                    UiLang::Zh => format!(
+                        " · 详情 {}/{}（PageUp/PageDown）",
+                        ui.plan_page.saturating_add(1),
+                        ui.plan_detail_page_count()
+                    ),
+                    UiLang::En => format!(
+                        " · details {}/{} (PageUp/PageDown)",
+                        ui.plan_page.saturating_add(1),
+                        ui.plan_detail_page_count()
+                    ),
+                }
+            };
+            lines.push(format!(
+                "{}{}",
+                i18n::compare_conflict_summary(self.lang, plan),
+                page_suffix
+            ));
+            let visible_conflicts: Vec<&core_state::ComparePlanConflictView> = plan
+                .conflicts
+                .iter()
+                .filter(|conflict| conflict.kind != ComparePlanConflictKind::Identical)
+                .collect();
+            let start = ui
+                .plan_page
+                .min(ui.plan_detail_page_count().saturating_sub(1))
+                .saturating_mul(COMPARE_PLAN_PAGE_SIZE);
+            for offset in 0..COMPARE_PLAN_PAGE_SIZE {
+                let index = start + offset;
+                if let Some(rename) = plan.renamed.get(index) {
+                    lines.push(i18n::compare_rename_line(self.lang, rename));
+                } else if let Some(conflict) =
+                    visible_conflicts.get(index.saturating_sub(plan.renamed.len()))
+                {
+                    lines.push(i18n::compare_conflict_line(self.lang, conflict));
+                }
+            }
+        } else {
+            lines.push(i18n::compare_metadata_warning(self.lang).to_owned());
+            if let Some(result) = &ui.result {
+                if !result.shared_targets.is_empty() {
+                    lines.push(i18n::compare_shared_warning(
+                        self.lang,
+                        result.shared_targets.len(),
+                    ));
+                }
+            }
+        }
+        let visible_plan_lines = (sheet.plan_text.height() / 16.0).floor() as usize;
+        for (index, line) in lines.iter().take(6.min(visible_plan_lines)).enumerate() {
+            let top = sheet.plan_text.top + index as f32 * 16.0;
+            self.draw_text(
+                ctx,
+                &clip_cols(line, 170),
+                &self.fmt_ui_sm,
+                RectF::new(sheet.plan_text.left, top, sheet.plan_text.right, top + 16.0),
+                if index == 0 {
+                    &b.text_secondary
+                } else {
+                    &b.text_muted
+                },
+            );
+        }
+
+        if ui.phase == ComparePhase::PlanReady {
+            self.draw_sheet_button(
+                (ctx, b),
+                sheet.plan_confirm,
+                i18n::compare_confirm_button(self.lang),
+                hover == Some(HitTarget::Compare(CompareHit::ConfirmMerge)),
+                true,
+                true,
+            );
+        }
+        if ui.phase == ComparePhase::Planning {
+            self.draw_sheet_button(
+                (ctx, b),
+                sheet.plan_cancel,
+                i18n::compare_cancel_plan_button(self.lang),
+                hover == Some(HitTarget::Compare(CompareHit::CancelPlan)),
+                false,
+                true,
+            );
+        } else if matches!(
+            ui.phase,
+            ComparePhase::Merging | ComparePhase::MergeCancelling
+        ) {
+            self.draw_sheet_button(
+                (ctx, b),
+                sheet.plan_cancel,
+                i18n::compare_cancel_merge_button(self.lang),
+                hover == Some(HitTarget::Compare(CompareHit::CancelMerge)),
+                false,
+                ui.phase == ComparePhase::Merging,
+            );
+        }
+
+        let (footer, footer_brush) = if let Some(error) = &ui.error {
+            (error.clone(), &b.status_danger)
+        } else if let Some(note) = &ui.notice {
+            (note.clone(), &b.status_warning)
+        } else if ui.phase == ComparePhase::Merging && ui.plan.is_some() {
+            let total = ui.plan.as_ref().map(|plan| plan.bytes).unwrap_or(0);
+            (
+                i18n::compare_merge_progress(self.lang, ui.merge_bytes, total),
+                &b.accent_primary,
+            )
+        } else if let (Some(stage), true) = (ui.progress.stage, busy) {
+            (
+                i18n::compare_progress_line(self.lang, stage, ui.progress.entries),
+                &b.accent_primary,
+            )
+        } else if let Some(reason) = ui.block_reason {
+            (
+                i18n::compare_block_reason(self.lang, reason).to_owned(),
+                &b.status_danger,
+            )
+        } else if ui.phase == ComparePhase::Merged {
+            (
+                i18n::compare_phase_label(self.lang, ui.phase).to_owned(),
+                &b.status_success,
+            )
+        } else {
+            (
+                i18n::compare_phase_label(self.lang, ui.phase).to_owned(),
+                &b.text_secondary,
+            )
+        };
+        self.draw_text(
+            ctx,
+            &clip_cols(&footer, 220),
+            &self.fmt_ui_sm,
+            sheet.footer_status,
+            footer_brush,
         );
     }
 

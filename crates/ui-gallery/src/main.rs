@@ -98,11 +98,16 @@ mod gallery {
 
         // SAFETY: Deterministic WARP D3D11 device ensures identical offscreen renders on any machine/CI.
         let mut d3d_opt: Option<ID3D11Device> = None;
+        let driver = if std::env::args().any(|arg| arg == "--hardware") {
+            windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE
+        } else {
+            D3D_DRIVER_TYPE_WARP
+        };
         let levels = [D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0];
         unsafe {
             D3D11CreateDevice(
                 None,
-                D3D_DRIVER_TYPE_WARP,
+                driver,
                 None,
                 D3D11_CREATE_DEVICE_BGRA_SUPPORT,
                 Some(&levels),
@@ -112,7 +117,7 @@ mod gallery {
                 None,
             )?;
         }
-        let d3d_device = d3d_opt.ok_or("WARP D3D11CreateDevice returned None")?;
+        let d3d_device = d3d_opt.ok_or("D3D11CreateDevice returned None")?;
         let dxgi_device: IDXGIDevice = d3d_device.cast()?;
 
         // SAFETY: Single-threaded D2D factory + device + context.
@@ -126,6 +131,7 @@ mod gallery {
             unsafe { CoCreateInstance(&CLSID_WICImagingFactory2, None, CLSCTX_INPROC_SERVER) }?;
 
         let mut env = RenderEnv {
+            hardware: driver != D3D_DRIVER_TYPE_WARP,
             d2d_device,
             ctx: d2d_ctx,
             wic,
@@ -300,11 +306,82 @@ mod gallery {
         )?;
         env.painter.set_lang(UiLang::En);
 
-        info!(dir = %out_dir.display(), count = 16, "Generated all ui-gallery PNG snapshots");
+        let (comparison, assistant) = build_check_scenarios();
+        env.render_png(
+            &comparison,
+            None,
+            1380.0,
+            840.0,
+            96.0,
+            &out_dir.join("17_check_en.png"),
+        )?;
+        env.render_png(
+            &assistant,
+            None,
+            420.0,
+            700.0,
+            96.0,
+            &out_dir.join("18_assistant_en.png"),
+        )?;
+        env.painter.set_lang(UiLang::Zh);
+        env.render_png(
+            &comparison,
+            None,
+            920.0,
+            560.0,
+            144.0,
+            &out_dir.join("19_check_zh.png"),
+        )?;
+        env.render_png(
+            &assistant,
+            None,
+            420.0,
+            500.0,
+            144.0,
+            &out_dir.join("20_assistant_zh.png"),
+        )?;
+        let mut extra = assistant;
+        let ui = &mut extra.dialog_assistant;
+        ui.attached = ui.candidates.pop();
+        ui.tab = core_state::AssistantTab::Staging;
+        ui.staging = ui
+            .browse
+            .files
+            .iter()
+            .take(8)
+            .map(|file| core_state::AssistantStagedFile {
+                path: file.path.clone(),
+                name: file.name.clone(),
+                size: file.size,
+                valid: Some(true),
+                name_clash: false,
+            })
+            .collect();
+        ui.selected_staged = Some(0);
+        env.painter.set_lang(UiLang::En);
+        env.render_png(
+            &extra,
+            None,
+            420.0,
+            500.0,
+            96.0,
+            &out_dir.join("21_staging_en.png"),
+        )?;
+        extra.dialog_assistant.tab = core_state::AssistantTab::Image;
+        env.render_png(
+            &extra,
+            None,
+            420.0,
+            500.0,
+            96.0,
+            &out_dir.join("22_image_en.png"),
+        )?;
+        info!(dir = %out_dir.display(), count = 22, "Generated all ui-gallery PNG snapshots");
         Ok(())
     }
 
     struct RenderEnv {
+        hardware: bool,
         d2d_device: ID2D1Device,
         ctx: ID2D1DeviceContext,
         wic: IWICImagingFactory2,
@@ -350,12 +427,57 @@ mod gallery {
                 ctx.SetDpi(dpi, dpi);
                 ctx.BeginDraw();
             }
-            let paint_res: Result<_, PaintError> =
-                painter.paint_scene(ctx, width_dip, height_dip, vm, hover, false);
+            let paint_res: Result<(), PaintError> = if vm.dialog_assistant.open {
+                painter.paint_assistant_window(ctx, width_dip, height_dip, vm, None)
+            } else {
+                painter
+                    .paint_scene(ctx, width_dip, height_dip, vm, hover, false)
+                    .map(|_| ())
+            };
             // SAFETY: Always pair `BeginDraw` with `EndDraw`.
             unsafe { ctx.EndDraw(None, None)? };
             paint_res?;
 
+            if self.hardware {
+                // Compatibility path for D3D implementations without WIC's D2D encoder.
+                use windows::Win32::Graphics::Direct2D::{
+                    D2D1_BITMAP_OPTIONS_CPU_READ, D2D1_MAP_OPTIONS_READ,
+                };
+                let read_props = D2D1_BITMAP_PROPERTIES1 {
+                    bitmapOptions: D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                    ..props
+                };
+                let mut pixels = Vec::with_capacity(width_px as usize * height_px as usize * 4);
+                // SAFETY: detach the source after EndDraw. Both bitmaps have equal sizes
+                // and BGRA format. Only read the reported pitch while mapped.
+                unsafe {
+                    ctx.SetTarget(None);
+                    let staging = ctx.CreateBitmap(size, None, 0, &read_props)?;
+                    staging.CopyFromBitmap(None, &bitmap, None)?;
+                    let mapped = staging.Map(D2D1_MAP_OPTIONS_READ)?;
+                    let row = width_px as usize * 4;
+                    if mapped.bits.is_null() || (mapped.pitch as usize) < row {
+                        staging.Unmap()?;
+                        return Err("invalid mapped bitmap".into());
+                    }
+                    for y in 0..height_px as usize {
+                        let ptr = mapped.bits.add(y * mapped.pitch as usize);
+                        pixels.extend_from_slice(std::slice::from_raw_parts(ptr, row));
+                    }
+                    staging.Unmap()?;
+                }
+                for px in pixels.chunks_exact_mut(4) {
+                    px.swap(0, 2);
+                    if px[3] > 0 && px[3] < 255 {
+                        let alpha = u16::from(px[3]);
+                        for v in &mut px[..3] {
+                            *v = ((u16::from(*v) * 255 + alpha / 2) / alpha).min(255) as u8;
+                        }
+                    }
+                }
+                image::save_buffer(path, &pixels, width_px, height_px, image::ColorType::Rgba8)?;
+                return Ok(());
+            }
             // Encode via WIC IWICImageEncoder directly from the Direct2D bitmap -> PNG file.
             let wide_path = HSTRING::from(path.to_string_lossy().as_ref());
             // SAFETY: Standard WIC PNG encoding pipeline on STA thread.
@@ -631,6 +753,88 @@ mod gallery {
             shift: false,
         });
         state.view_model()
+    }
+
+    fn build_check_scenarios() -> (ViewModel, ViewModel) {
+        use core_state::{
+            AssistantAction, AssistantDialogInfo, AssistantDialogKind, CompareAction,
+            CompareCategory, CompareCounts, CompareResultView, CompareRowView,
+        };
+        let (mut state, _) = AppState::new(
+            VfsPath::from_raw("D:/Sample/old"),
+            VfsPath::from_raw("D:/Sample/backup"),
+            None,
+        );
+        state.dispatch(Action::Compare(CompareAction::Open));
+        state.dispatch(Action::Compare(CompareAction::StartScan));
+        let token = state.compare().map_or(0, |v| v.scan_token);
+        let rows = (1..=1000)
+            .map(|i| {
+                let path = format!("/report-{i:04}.txt");
+                let (category, target) = match i {
+                    1..=600 => (CompareCategory::Same, Some(path.clone())),
+                    601..=980 => (
+                        CompareCategory::Relocated,
+                        Some(format!("/rearranged/new-{i:04}.txt")),
+                    ),
+                    981..=990 => (CompareCategory::Different, Some(path.clone())),
+                    _ => (CompareCategory::Missing, None),
+                };
+                CompareRowView {
+                    path,
+                    category,
+                    target,
+                    other_matches: vec![],
+                    other_match_count: 0,
+                    unknown: None,
+                    same_identity: false,
+                }
+            })
+            .collect();
+        state.dispatch(Action::Compare(CompareAction::ScanReady {
+            token,
+            result: CompareResultView {
+                rows,
+                counts: CompareCounts {
+                    total: 1000,
+                    same: 600,
+                    relocated: 380,
+                    different: 10,
+                    missing: 10,
+                    unknown: 0,
+                },
+                shared_targets: vec![],
+            },
+        }));
+        let comparison = state.view_model();
+        state.dispatch(Action::Compare(CompareAction::Close));
+        state.dispatch(Action::Assistant(AssistantAction::Open));
+        state.dispatch(Action::Assistant(AssistantAction::SetEnabled(true)));
+        let mut assistant = state.view_model();
+        assistant
+            .dialog_assistant
+            .candidates
+            .push(AssistantDialogInfo {
+                window_id: 1,
+                title: "Open".into(),
+                process_name: "Example.exe".into(),
+                pid: 42,
+                kind: AssistantDialogKind::Open,
+            });
+        let ui = &mut assistant.dialog_assistant;
+        ui.selected_place = Some(0);
+        ui.browse.path = Some("D:/Sample/old".into());
+        ui.browse.total = 1000;
+        ui.browse.truncated = true;
+        ui.browse.selected_file = Some(0);
+        ui.browse.files = (1..=200)
+            .map(|n| core_state::AssistantBrowseFile {
+                path: format!("D:/Sample/old/report-{n:04}.txt"),
+                name: format!("report-{n:04}.txt"),
+                size: 19,
+            })
+            .collect();
+        (comparison, assistant)
     }
 
     fn build_dual_pane_scenario() -> ViewModel {

@@ -36,9 +36,12 @@ fn main() {
 mod win_main {
     use std::collections::{HashMap, HashSet};
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{mpsc, Arc, Mutex};
     use std::time::{Duration, Instant};
 
+    use app_win::assistant_layout::AssistantHit;
+    use app_win::compare_layout::CompareHit;
     use app_win::history_layout::history_scroll_metrics;
     use app_win::i18n::{self, UiLang};
     use app_win::layout::{
@@ -51,15 +54,20 @@ mod win_main {
     };
     use core_index::SearchQuery;
     use core_model::{EntryKind, VfsPath};
-    use core_ops::{ConflictPolicy, UndoJournal, WalEntry};
+    use core_ops::{consolidate, ConflictPolicy, OpsError, UndoJournal, WalEntry};
     use core_state::{
-        Action, AppState, ClipboardMode, DragState, Effect, FocusTarget, HistoryBranchKind,
-        HistoryBranchView, HistoryBusy, HistoryChangeCounts, HistoryDiffKind, HistoryDiffRow,
-        HistoryFileRow, HistoryGcPlanView, HistoryGitCommitView, HistoryGitSummary,
-        HistoryMergeChoice, HistoryMergePlanView, HistoryNoteKind, HistoryNoteView,
-        HistoryOverview, HistoryRecoveryView, HistoryRestorePlanView, HistoryStalePreview,
-        HistoryStorageView, MouseSideButton, PaletteHit, PaneId, PreviewSnippet, SidebarEntry,
-        SidebarIcon, SidebarSection, TabId, ToastLevel, TransferJobSummary, ViewModel,
+        Action, AppState, AssistantAction, AssistantBrowseFile, AssistantDialogInfo,
+        AssistantDialogKind, AssistantEffect, AssistantTab, ClipboardMode, CompareAction,
+        CompareCategory, CompareCounts, CompareEffect, ComparePlanConflictKind,
+        ComparePlanConflictView, ComparePlanRenameView, ComparePlanView, CompareProgressStage,
+        CompareResultView, CompareRowView, CompareSharedTarget, CompareUnknown, DragState, Effect,
+        FocusTarget, HistoryBranchKind, HistoryBranchView, HistoryBusy, HistoryChangeCounts,
+        HistoryDiffKind, HistoryDiffRow, HistoryFileRow, HistoryGcPlanView, HistoryGitCommitView,
+        HistoryGitSummary, HistoryMergeChoice, HistoryMergePlanView, HistoryNoteKind,
+        HistoryNoteView, HistoryOverview, HistoryRecoveryView, HistoryRestorePlanView,
+        HistoryStalePreview, HistoryStorageView, MouseSideButton, PaletteHit, PaneId,
+        PreviewBitmap, PreviewSnippet, SidebarEntry, SidebarIcon, SidebarSection, TabId,
+        ToastLevel, TransferJobSummary, ViewModel,
     };
     use core_vfs::{LocalVfs, VfsBackend};
     use core_watch::{ActiveDirWatch, DEFAULT_COALESCE_WINDOW};
@@ -70,7 +78,7 @@ mod win_main {
     use ui_tokens::{ChromeMetrics, ThemeMode};
     use windows::core::{w, HSTRING, PCWSTR};
     use windows::Win32::Foundation::{
-        BOOL, FILETIME, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, SYSTEMTIME, WPARAM,
+        BOOL, FILETIME, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, POINT, RECT, SYSTEMTIME, WPARAM,
     };
     use windows::Win32::Graphics::Dwm::{
         DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMSBT_TABBEDWINDOW,
@@ -78,14 +86,18 @@ mod win_main {
         DWMWCP_ROUND,
     };
     use windows::Win32::Graphics::Gdi::{
-        InvalidateRect, ScreenToClient, UpdateWindow, ValidateRect,
+        GetMonitorInfoW, InvalidateRect, MonitorFromWindow, ScreenToClient, UpdateWindow,
+        ValidateRect, MONITORINFO, MONITOR_DEFAULTTONEAREST,
     };
     use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
     use windows::Win32::System::DataExchange::{
-        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+        CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable,
+        OpenClipboard, SetClipboardData,
     };
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+    use windows::Win32::System::Memory::{
+        GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
+    };
     use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
     use windows::Win32::UI::Controls::{MARGINS, WM_MOUSELEAVE};
     use windows::Win32::UI::HiDpi::{
@@ -102,17 +114,18 @@ mod win_main {
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
-        GetMessageW, GetWindowLongPtrW, GetWindowRect, IsZoomed, KillTimer, LoadCursorW,
-        PostMessageW, PostQuitMessage, RegisterClassExW, SetTimer, SetWindowLongPtrW, SetWindowPos,
-        ShowWindow, TranslateMessage, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT,
-        GWLP_USERDATA, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT,
-        HTMAXBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IDC_ARROW, MSG, SWP_NOACTIVATE,
-        SWP_NOZORDER, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, WM_APP, WM_CHAR, WM_CREATE,
-        WM_DESTROY, WM_DPICHANGED, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
-        WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
-        WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCCREATE, WM_NCHITTEST,
-        WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_PAINT, WM_RBUTTONUP, WM_SIZE, WM_TIMER, WM_XBUTTONUP,
-        WNDCLASSEXW, WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW,
+        GetForegroundWindow, GetMessageW, GetWindowLongPtrW, GetWindowRect, IsIconic, IsZoomed,
+        KillTimer, LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassExW, SetTimer,
+        SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, CS_DBLCLKS, CS_HREDRAW,
+        CS_VREDRAW, CW_USEDEFAULT, GWLP_USERDATA, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION,
+        HTCLIENT, HTLEFT, HTMAXBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IDC_ARROW, MSG,
+        SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
+        SW_SHOWNOACTIVATE, WM_APP, WM_CHAR, WM_CLOSE, WM_CREATE, WM_DESTROY, WM_DPICHANGED,
+        WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN,
+        WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+        WM_NCCALCSIZE, WM_NCCREATE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_PAINT,
+        WM_RBUTTONUP, WM_SIZE, WM_TIMER, WM_XBUTTONUP, WNDCLASSEXW, WS_EX_APPWINDOW,
+        WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_THICKFRAME,
     };
 
     use crate::renderer::{D2DRenderer, RenderError};
@@ -120,6 +133,7 @@ mod win_main {
     const WM_APP_VFS_EVENT: u32 = WM_APP + 1;
     const SMOKE_TIMER_ID: usize = 0x5011;
     const TOAST_TIMER_ID: usize = 0x5012;
+    const ASSISTANT_TIMER_ID: usize = 0x5013;
     const XBUTTON1_ID: u16 = 1;
     const XBUTTON2_ID: u16 = 2;
     const CF_UNICODETEXT_ID: u32 = 13;
@@ -140,6 +154,10 @@ mod win_main {
 
     #[derive(Debug, Error)]
     pub(crate) enum ShellError {
+        #[error("Assistant did not render a frame")]
+        AssistantFrameMissing,
+        #[error("No completed comparison frame was presented")]
+        CompareFrameMissing,
         #[error("Win32 error: {0}")]
         Win32(#[from] windows::core::Error),
         #[error("Renderer error: {0}")]
@@ -715,6 +733,189 @@ mod win_main {
         }
     }
 
+    fn compare_result_view(report: &consolidate::CompareReport) -> CompareResultView {
+        CompareResultView {
+            rows: report
+                .entries
+                .iter()
+                .map(|entry| CompareRowView {
+                    path: entry.path.clone(),
+                    category: match entry.category {
+                        consolidate::CompareCategory::SamePath => CompareCategory::Same,
+                        consolidate::CompareCategory::Relocated => CompareCategory::Relocated,
+                        consolidate::CompareCategory::Different => CompareCategory::Different,
+                        consolidate::CompareCategory::Missing => CompareCategory::Missing,
+                        consolidate::CompareCategory::Unknown => CompareCategory::Unknown,
+                    },
+                    target: entry.target.clone(),
+                    other_matches: entry.other_matches.clone(),
+                    other_match_count: entry.other_match_count,
+                    unknown: entry.unknown.map(|reason| match reason {
+                        consolidate::UnknownReason::SameIdentity => CompareUnknown::SameIdentity,
+                        consolidate::UnknownReason::TargetNotFile => CompareUnknown::TargetNotFile,
+                    }),
+                    same_identity: entry.same_identity,
+                })
+                .collect(),
+            counts: CompareCounts {
+                total: report.counts.total,
+                same: report.counts.same,
+                relocated: report.counts.relocated,
+                different: report.counts.different,
+                missing: report.counts.missing,
+                unknown: report.counts.unknown,
+            },
+            shared_targets: report
+                .shared_targets
+                .iter()
+                .map(|shared| CompareSharedTarget {
+                    target: shared.target.clone(),
+                    sources: shared.sources.clone(),
+                })
+                .collect(),
+        }
+    }
+
+    fn compare_plan_view(preview: &consolidate::PlanPreview, free: u64) -> ComparePlanView {
+        let mut renamed = Vec::new();
+        for output in &preview.outputs {
+            if output.is_dir {
+                continue;
+            }
+            for (index, relative) in &output.sources {
+                if relative != &output.output {
+                    renamed.push(ComparePlanRenameView {
+                        source_root: preview
+                            .plan
+                            .sources
+                            .get(*index)
+                            .map(|inventory| inventory.root.clone())
+                            .unwrap_or_default(),
+                        source: relative.clone(),
+                        output: output.output.clone(),
+                    });
+                }
+            }
+        }
+        ComparePlanView {
+            target: preview.plan.target.clone(),
+            bytes: preview.plan.bytes,
+            free_bytes: free,
+            file_count: preview.file_count,
+            dir_count: preview.dir_count,
+            output_count: preview.outputs.len(),
+            duplicate_outputs: preview
+                .outputs
+                .iter()
+                .filter(|output| output.sources.len() > 1)
+                .count(),
+            conflicts: preview
+                .conflicts
+                .iter()
+                .map(|conflict| ComparePlanConflictView {
+                    kind: match conflict.kind {
+                        consolidate::PlanConflictKind::Identical => {
+                            ComparePlanConflictKind::Identical
+                        }
+                        consolidate::PlanConflictKind::Case => ComparePlanConflictKind::Case,
+                        consolidate::PlanConflictKind::Different => {
+                            ComparePlanConflictKind::Different
+                        }
+                    },
+                    source: conflict.source.clone(),
+                    output: conflict.output.clone(),
+                })
+                .collect(),
+            renamed,
+        }
+    }
+
+    fn assistant_dialog_info(info: os_win::dialog_assistant::DialogInfo) -> AssistantDialogInfo {
+        AssistantDialogInfo {
+            window_id: info.window_id,
+            title: info.title,
+            process_name: info.process_name,
+            pid: info.pid,
+            kind: match info.kind {
+                os_win::dialog_assistant::DialogKind::Open => AssistantDialogKind::Open,
+                os_win::dialog_assistant::DialogKind::SaveAs => AssistantDialogKind::SaveAs,
+            },
+        }
+    }
+
+    fn assistant_browse_files(
+        listing: &os_win::dialog_assistant::DirListing,
+    ) -> Vec<AssistantBrowseFile> {
+        listing
+            .files
+            .iter()
+            .map(|file| AssistantBrowseFile {
+                path: file.path.clone(),
+                name: file.name.clone(),
+                size: file.size,
+            })
+            .collect()
+    }
+
+    fn read_clipboard_dib() -> Result<Vec<u8>, String> {
+        struct ClipboardGuard;
+        impl Drop for ClipboardGuard {
+            fn drop(&mut self) {
+                // SAFETY: matches the successful OpenClipboard call in read_clipboard_dib.
+                unsafe {
+                    let _ = CloseClipboard();
+                }
+            }
+        }
+        // SAFETY: read-only availability probe; the actual clipboard read happens only
+        // inside this function, called from an explicit user click.
+        let available = unsafe {
+            IsClipboardFormatAvailable(17).is_ok() || IsClipboardFormatAvailable(8).is_ok()
+        };
+        if !available {
+            return Err("The clipboard has no image (CF_DIB / CF_DIBV5).".into());
+        }
+        // SAFETY: the guard closes the clipboard on every return path below.
+        unsafe { OpenClipboard(None) }
+            .map_err(|error| format!("Could not open the clipboard: {error}"))?;
+        let _guard = ClipboardGuard;
+        let mut last = String::new();
+        for format in [17u32, 8u32] {
+            // SAFETY: the format is one of the DIB formats; the handle stays valid until
+            // CloseClipboard and the guard is still alive here.
+            let handle = match unsafe { GetClipboardData(format) } {
+                Ok(handle) => handle,
+                Err(error) => {
+                    last = error.to_string();
+                    continue;
+                }
+            };
+            let global = HGLOBAL(handle.0);
+            // SAFETY: global memory handle returned by GetClipboardData.
+            let size = unsafe { GlobalSize(global) };
+            if size == 0 || size > 64 * 1024 * 1024 {
+                last = "clipboard image is empty or larger than 64 MiB".into();
+                continue;
+            }
+            // SAFETY: GlobalLock returns a valid pointer for `size` bytes until GlobalUnlock.
+            let pointer = unsafe { GlobalLock(global) };
+            if pointer.is_null() {
+                last = "clipboard memory is locked".into();
+                continue;
+            }
+            // SAFETY: the clipboard block is at least `size` bytes and we copy before unlock.
+            let bytes = unsafe { std::slice::from_raw_parts(pointer.cast::<u8>(), size) }.to_vec();
+            // SAFETY: pairs with the GlobalLock above.
+            let _ = unsafe { GlobalUnlock(global) };
+            return Ok(bytes);
+        }
+        Err(if last.is_empty() {
+            "Could not read an image from the clipboard.".into()
+        } else {
+            format!("Could not read an image from the clipboard: {last}")
+        })
+    }
+
     struct AppController {
         hwnd: HWND,
         external_drag: Vec<VfsPath>,
@@ -748,6 +949,21 @@ mod win_main {
         history_session: Option<HistorySession>,
         history_generation: u64,
         last_history_checkpoint: Instant,
+        compare_cancels: HashMap<u64, Arc<AtomicBool>>,
+        compare_plans: Arc<Mutex<HashMap<u64, consolidate::Plan>>>,
+        assistant_drag_armed: bool,
+        assistant_drag_paths: Vec<VfsPath>,
+        assistant_hwnd: Option<HWND>,
+        assistant_renderer: Option<D2DRenderer>,
+        assistant_painted: bool,
+        comparison_painted: bool,
+        assistant_hover: Option<AssistantHit>,
+        assistant_tracking_mouse: bool,
+        assistant_visible: bool,
+        assistant_anchor: u64,
+        assistant_anchor_rect: Option<(i32, i32, i32, i32)>,
+        image_pngs: Arc<Mutex<HashMap<u64, Arc<Vec<u8>>>>>,
+        temp_pngs: Arc<Mutex<os_win::temp_files::TempPngStore>>,
         smoke_exit_ms: Option<u32>,
     }
 
@@ -790,6 +1006,20 @@ mod win_main {
                 AppState::new(left_start, right_start, Some(os_win::compare_names_natural));
             let (action_tx, action_rx) = mpsc::channel();
             let (history_tx, history_rx) = mpsc::channel();
+            let temp_pngs = Arc::new(Mutex::new(os_win::temp_files::TempPngStore::new(
+                os_win::temp_files::default_root(),
+            )));
+            let cleanup_store = Arc::clone(&temp_pngs);
+            runtime.spawn_blocking(move || {
+                if let Ok(mut store) = cleanup_store.lock() {
+                    let _ = store.cleanup_expired(
+                        std::time::SystemTime::now(),
+                        os_win::temp_files::DEFAULT_MAX_AGE,
+                    );
+                }
+            });
+            let image_pngs: Arc<Mutex<HashMap<u64, Arc<Vec<u8>>>>> =
+                Arc::new(Mutex::new(HashMap::new()));
 
             Ok((
                 Self {
@@ -825,6 +1055,21 @@ mod win_main {
                     history_session: None,
                     history_generation: 0,
                     last_history_checkpoint: Instant::now() - Duration::from_secs(30),
+                    compare_cancels: HashMap::new(),
+                    compare_plans: Arc::new(Mutex::new(HashMap::new())),
+                    assistant_drag_armed: false,
+                    assistant_drag_paths: Vec::new(),
+                    assistant_hwnd: None,
+                    assistant_renderer: None,
+                    assistant_painted: false,
+                    comparison_painted: false,
+                    assistant_hover: None,
+                    assistant_tracking_mouse: false,
+                    assistant_visible: false,
+                    assistant_anchor: 0,
+                    assistant_anchor_rect: None,
+                    image_pngs,
+                    temp_pngs,
                     smoke_exit_ms,
                 },
                 init_effects,
@@ -1131,7 +1376,47 @@ mod win_main {
                     }
                     | Action::SnapshotLoaded { .. }
             );
-            let effects = self.state.dispatch(action);
+            let list_dialogs = matches!(
+                action,
+                Action::Assistant(AssistantAction::SetEnabled(true) | AssistantAction::Open)
+            );
+            let image_changed = matches!(
+                action,
+                Action::Assistant(
+                    AssistantAction::Close
+                        | AssistantAction::Escape
+                        | AssistantAction::DiscardImage
+                        | AssistantAction::SetEnabled(false)
+                        | AssistantAction::ImagePreviewReady { .. }
+                        | AssistantAction::PasteImage
+                        | AssistantAction::QuickImage
+                )
+            );
+            let mut effects = self.state.dispatch(action);
+            if image_changed {
+                let current = self
+                    .state
+                    .dialog_assistant()
+                    .image_preview
+                    .as_ref()
+                    .map(|p| p.token);
+                if let Ok(mut images) = self.image_pngs.lock() {
+                    images.retain(|token, _| Some(*token) == current);
+                }
+            }
+            if list_dialogs
+                && self.state.dialog_assistant().enabled
+                && self.state.dialog_assistant_open()
+            {
+                effects.extend(
+                    self.state
+                        .dispatch(Action::Assistant(AssistantAction::EnumerateDialogs)),
+                );
+            }
+            if !self.hwnd.0.is_null() {
+                self.sync_assistant_window();
+                self.invalidate_assistant_view();
+            }
             if export {
                 if let Some(files) = &self.state.clipboard {
                     self.clipboard_seq = os_win::drop_files::export_files(self.hwnd, &files.paths);
@@ -1848,6 +2133,28 @@ mod win_main {
                     Effect::HistoryRetryRecovery => self.spawn_history_retry_recovery(),
                     Effect::HistoryAcceptRecovery => self.spawn_history_accept_recovery(),
                     Effect::HistoryExportRecovery => self.spawn_history_export_recovery(),
+                    Effect::Compare(CompareEffect::Scan {
+                        token,
+                        source_root,
+                        target_root,
+                    }) => self.spawn_compare_scan(token, source_root, target_root),
+                    Effect::Compare(CompareEffect::Plan {
+                        token,
+                        target,
+                        roots,
+                    }) => self.spawn_compare_plan(token, target, roots),
+                    Effect::Compare(CompareEffect::Merge { token, plan_token }) => {
+                        self.spawn_compare_merge(token, plan_token)
+                    }
+                    Effect::Compare(CompareEffect::Cancel { token }) => {
+                        if let Some(flag) = self.compare_cancels.get(&token) {
+                            flag.store(true, Ordering::SeqCst);
+                        }
+                        if let Ok(mut plans) = self.compare_plans.lock() {
+                            plans.remove(&token);
+                        }
+                    }
+                    Effect::Assistant(effect) => self.spawn_assistant_effect(effect),
                     Effect::SyncNativeTheme(mode) => {
                         if !self.hwnd.0.is_null() {
                             apply_dwm_chrome(self.hwnd, mode);
@@ -1862,6 +2169,114 @@ mod win_main {
             if needs_paint && !self.hwnd.0.is_null() {
                 // SAFETY: Marks client area dirty for on-demand `WM_PAINT`.
                 let _ = unsafe { InvalidateRect(self.hwnd, None, false) };
+            }
+        }
+
+        fn handle_assistant_toolbar(&mut self, hit: HitTarget) -> bool {
+            if hit == HitTarget::ToggleAssistant {
+                if self.state.dialog_assistant_open() {
+                    self.dispatch_action(Action::Assistant(AssistantAction::Close));
+                } else {
+                    self.dispatch_action(Action::Assistant(AssistantAction::Open));
+                }
+                true
+            } else {
+                false
+            }
+        }
+
+        /// Routes clicks that arrive on the assistant's own HWND through the shared pure
+        /// state machine. The main window's hit-test never calls this anymore.
+        fn handle_assistant_hit(&mut self, hit: AssistantHit) -> bool {
+            let action = match hit {
+                AssistantHit::Close => Some(AssistantAction::Close),
+                AssistantHit::ToggleEnabled => Some(AssistantAction::SetEnabled(
+                    !self.state.dialog_assistant().enabled,
+                )),
+                AssistantHit::Tab(tab) => Some(AssistantAction::SelectTab(tab)),
+                AssistantHit::EnumerateDialogs => Some(AssistantAction::EnumerateDialogs),
+                AssistantHit::DialogCandidate(index) => self
+                    .state
+                    .dialog_assistant()
+                    .candidates
+                    .get(index)
+                    .map(|candidate| AssistantAction::SelectDialog {
+                        window_id: candidate.window_id,
+                    }),
+                AssistantHit::Detach => Some(AssistantAction::Detach),
+                AssistantHit::QuickImage => Some(AssistantAction::QuickImage),
+                AssistantHit::JumpToPlace(index) => Some(AssistantAction::JumpToPlace(index)),
+                AssistantHit::Place(index) => Some(AssistantAction::SelectPlace(index)),
+                AssistantHit::LoadPlace => self
+                    .state
+                    .dialog_assistant()
+                    .selected_place
+                    .map(AssistantAction::LoadPlace),
+                AssistantHit::NavigateSelectedPlace => Some(AssistantAction::NavigateSelectedPlace),
+                AssistantHit::CopySelectedPlacePath => Some(AssistantAction::CopySelectedPlacePath),
+                AssistantHit::LoadRecent => Some(AssistantAction::LoadRecent),
+                AssistantHit::BrowseFile(index) => Some(AssistantAction::SelectBrowseFile(index)),
+                AssistantHit::BrowsePrev => Some(AssistantAction::PageBrowse(-1)),
+                AssistantHit::BrowseNext => Some(AssistantAction::PageBrowse(1)),
+                AssistantHit::AddSelectedToStaging => Some(AssistantAction::AddSelectedToStaging),
+                AssistantHit::Staged(index) => Some(AssistantAction::SelectStaged(index)),
+                AssistantHit::RemoveStaged => self
+                    .state
+                    .dialog_assistant()
+                    .selected_staged
+                    .map(AssistantAction::RemoveStaged),
+                AssistantHit::ClearStaged => Some(AssistantAction::ClearStaged),
+                AssistantHit::RecheckStaged => Some(AssistantAction::RecheckStaged),
+                AssistantHit::DragStaged => Some(AssistantAction::DragStaged),
+                AssistantHit::FillSelectedStaged => Some(AssistantAction::FillSelectedStaged),
+                AssistantHit::PasteImage => Some(AssistantAction::PasteImage),
+                AssistantHit::GenerateTempPng => Some(AssistantAction::GenerateTempPng),
+                AssistantHit::DragTempPng => Some(AssistantAction::DragTempPng),
+                AssistantHit::UseTempPng => Some(AssistantAction::UseTempPng),
+                AssistantHit::DiscardImage => Some(AssistantAction::DiscardImage),
+            };
+            if let Some(action) = action {
+                self.dispatch_action(Action::Assistant(action));
+            }
+            true
+        }
+
+        fn handle_compare_hit(&mut self, hit: HitTarget) -> bool {
+            match hit {
+                HitTarget::ToggleCompare => {
+                    if self.state.compare_open() {
+                        self.dispatch_action(Action::Compare(CompareAction::Close));
+                    } else {
+                        self.dispatch_action(Action::Compare(CompareAction::Open));
+                    }
+                    true
+                }
+                HitTarget::Compare(hit) => {
+                    let action = match hit {
+                        CompareHit::Close => CompareAction::Close,
+                        CompareHit::Swap => CompareAction::Swap,
+                        CompareHit::Scan => CompareAction::StartScan,
+                        CompareHit::CancelScan => CompareAction::CancelScan,
+                        CompareHit::ToggleUnmatched => CompareAction::ToggleFilterUnmatched,
+                        CompareHit::Category(category) => CompareAction::SelectCategory(category),
+                        CompareHit::Row(index) => CompareAction::SelectRow(index),
+                        CompareHit::PrevPage => CompareAction::Page(-1),
+                        CompareHit::NextPage => CompareAction::Page(1),
+                        CompareHit::LocateSource => {
+                            CompareAction::Locate(core_state::CompareSide::Source)
+                        }
+                        CompareHit::LocateTarget => {
+                            CompareAction::Locate(core_state::CompareSide::Target)
+                        }
+                        CompareHit::PlanStart => CompareAction::StartPlan,
+                        CompareHit::CancelPlan => CompareAction::CancelPlan,
+                        CompareHit::ConfirmMerge => CompareAction::ConfirmMerge,
+                        CompareHit::CancelMerge => CompareAction::CancelMerge,
+                    };
+                    self.dispatch_action(Action::Compare(action));
+                    true
+                }
+                _ => false,
             }
         }
 
@@ -2902,6 +3317,824 @@ mod win_main {
             });
         }
 
+        fn spawn_compare_scan(&mut self, token: u64, source_root: String, target_root: String) {
+            let cancel = Arc::new(AtomicBool::new(false));
+            self.compare_cancels.insert(token, Arc::clone(&cancel));
+            let tx = self.action_tx.clone();
+            let raw = self.hwnd.0 as isize;
+            self.runtime.spawn_blocking(move || {
+                let result = consolidate::compare_observed(
+                    &source_root,
+                    &target_root,
+                    |progress| {
+                        if progress.entries != 1 && progress.entries % 16 != 0 {
+                            return;
+                        }
+                        let stage = match progress.stage {
+                            consolidate::ScanStage::Source => CompareProgressStage::Source,
+                            consolidate::ScanStage::Target => CompareProgressStage::Target,
+                            consolidate::ScanStage::Plan => CompareProgressStage::Plan,
+                        };
+                        let _ = tx.send(Action::Compare(CompareAction::Progress {
+                            token,
+                            stage,
+                            entries: progress.entries,
+                        }));
+                        wake_ui(raw);
+                    },
+                    || cancel.load(Ordering::SeqCst),
+                );
+                let action = match result {
+                    Ok(report) => Action::Compare(CompareAction::ScanReady {
+                        token,
+                        result: compare_result_view(&report),
+                    }),
+                    Err(OpsError::Cancelled) => {
+                        Action::Compare(CompareAction::ScanCancelled { token })
+                    }
+                    Err(error) => Action::Compare(CompareAction::ScanFailed {
+                        token,
+                        message: error.to_string(),
+                    }),
+                };
+                let _ = tx.send(action);
+                wake_ui(raw);
+            });
+        }
+
+        fn spawn_compare_plan(&mut self, token: u64, target: String, roots: Vec<String>) {
+            let cancel = Arc::new(AtomicBool::new(false));
+            self.compare_cancels.insert(token, Arc::clone(&cancel));
+            let tx = self.action_tx.clone();
+            let raw = self.hwnd.0 as isize;
+            let plans = Arc::clone(&self.compare_plans);
+            self.runtime.spawn(async move {
+                let progress_tx = tx.clone();
+                let progress_cancel = Arc::clone(&cancel);
+                let result = tokio::task::spawn_blocking(move || {
+                    consolidate::plan_observed(
+                        &target,
+                        &roots,
+                        |progress| {
+                            if progress.entries != 1 && progress.entries % 16 != 0 {
+                                return;
+                            }
+                            let _ = progress_tx.send(Action::Compare(CompareAction::Progress {
+                                token,
+                                stage: CompareProgressStage::Plan,
+                                entries: progress.entries,
+                            }));
+                            wake_ui(raw);
+                        },
+                        || progress_cancel.load(Ordering::SeqCst),
+                    )
+                })
+                .await;
+                let action = match result {
+                    Err(join) => Action::Compare(CompareAction::PlanFailed {
+                        token,
+                        message: format!("Plan worker interrupted: {join}"),
+                    }),
+                    Ok(Ok(preview)) => match preview.plan.available().await {
+                        Ok(free) => {
+                            let view = compare_plan_view(&preview, free);
+                            let stored = match plans.lock() {
+                                Ok(mut map) => {
+                                    map.insert(token, preview.plan);
+                                    true
+                                }
+                                Err(_) => false,
+                            };
+                            if stored {
+                                Action::Compare(CompareAction::PlanReady { token, plan: view })
+                            } else {
+                                Action::Compare(CompareAction::PlanFailed {
+                                    token,
+                                    message: "Plan store is unavailable; preview again".into(),
+                                })
+                            }
+                        }
+                        Err(error) => Action::Compare(CompareAction::PlanFailed {
+                            token,
+                            message: error.to_string(),
+                        }),
+                    },
+                    Ok(Err(OpsError::Cancelled)) => {
+                        Action::Compare(CompareAction::PlanCancelled { token })
+                    }
+                    Ok(Err(error)) => Action::Compare(CompareAction::PlanFailed {
+                        token,
+                        message: error.to_string(),
+                    }),
+                };
+                let _ = tx.send(action);
+                wake_ui(raw);
+            });
+        }
+
+        fn spawn_compare_merge(&mut self, token: u64, plan_token: u64) {
+            let plan = self
+                .compare_plans
+                .lock()
+                .ok()
+                .and_then(|mut map| map.remove(&plan_token));
+            let Some(plan) = plan else {
+                let _ = self
+                    .action_tx
+                    .send(Action::Compare(CompareAction::MergeFailed {
+                        token,
+                        message: "The reviewed plan expired; preview again before merging.".into(),
+                    }));
+                wake_ui(self.hwnd.0 as isize);
+                return;
+            };
+            let cancel = Arc::new(AtomicBool::new(false));
+            self.compare_cancels.insert(token, Arc::clone(&cancel));
+            let tx = self.action_tx.clone();
+            let raw = self.hwnd.0 as isize;
+            let wal = Arc::clone(&self.wal);
+            self.runtime.spawn(async move {
+                let journal = match wal.lock() {
+                    Ok(journal) => journal.clone(),
+                    Err(_) => {
+                        let _ = tx.send(Action::Compare(CompareAction::MergeFailed {
+                            token,
+                            message: "Undo journal lock failed; merge not started".into(),
+                        }));
+                        wake_ui(raw);
+                        return;
+                    }
+                };
+                let progress_tx = tx.clone();
+                let progress_cancel = Arc::clone(&cancel);
+                let result = journal
+                    .merge(&plan, None, |_, bytes| {
+                        if progress_cancel.load(Ordering::SeqCst) {
+                            return Err(OpsError::Cancelled);
+                        }
+                        let _ = progress_tx.send(Action::Compare(
+                            CompareAction::MergeProgress { token, bytes },
+                        ));
+                        wake_ui(raw);
+                        Ok(())
+                    })
+                    .await;
+                let action = match result {
+                    Ok(bytes) => match plan.verify() {
+                        Ok(()) => {
+                            Action::Compare(CompareAction::MergeSucceeded { token, bytes })
+                        }
+                        Err(error) => Action::Compare(CompareAction::MergeFailed {
+                            token,
+                            message: format!(
+                                "Merge finished but final verification failed; do not treat it as success: {error}"
+                            ),
+                        }),
+                    },
+                    Err(OpsError::Cancelled) => {
+                        Action::Compare(CompareAction::MergeCancelled { token })
+                    }
+                    Err(error) => Action::Compare(CompareAction::MergeFailed {
+                        token,
+                        message: error.to_string(),
+                    }),
+                };
+                let _ = tx.send(action);
+                wake_ui(raw);
+            });
+        }
+
+        fn spawn_assistant_effect(&mut self, effect: AssistantEffect) {
+            match effect {
+                AssistantEffect::EnumerateDialogs { token } => {
+                    let tx = self.action_tx.clone();
+                    let raw = self.hwnd.0 as isize;
+                    self.runtime.spawn_blocking(move || {
+                        let candidates = os_win::dialog_assistant::enumerate_dialogs()
+                            .into_iter()
+                            .map(assistant_dialog_info)
+                            .collect();
+                        let _ = tx.send(Action::Assistant(AssistantAction::DialogsLoaded {
+                            token,
+                            candidates,
+                        }));
+                        wake_ui(raw);
+                    });
+                }
+                AssistantEffect::AttachDialog { token, window_id } => {
+                    let tx = self.action_tx.clone();
+                    let raw = self.hwnd.0 as isize;
+                    self.runtime.spawn_blocking(move || {
+                        let action = match os_win::dialog_assistant::attach_dialog(window_id) {
+                            Ok(info) => AssistantAction::Attached {
+                                token,
+                                dialog: assistant_dialog_info(info),
+                            },
+                            Err(error) => AssistantAction::AttachFailed {
+                                token,
+                                message: error.to_string(),
+                            },
+                        };
+                        let _ = tx.send(Action::Assistant(action));
+                        wake_ui(raw);
+                    });
+                }
+                AssistantEffect::LoadDirectory { token, path } => {
+                    let tx = self.action_tx.clone();
+                    let raw = self.hwnd.0 as isize;
+                    self.runtime.spawn_blocking(move || {
+                        let action =
+                            match os_win::dialog_assistant::list_directory_files(&path, 200) {
+                                Ok(listing) => AssistantAction::BrowseLoaded {
+                                    token,
+                                    files: assistant_browse_files(&listing),
+                                    total: listing.total,
+                                    truncated: listing.truncated,
+                                },
+                                Err(message) => AssistantAction::BrowseFailed { token, message },
+                            };
+                        let _ = tx.send(Action::Assistant(action));
+                        wake_ui(raw);
+                    });
+                }
+                AssistantEffect::LoadRecent { token } => {
+                    let tx = self.action_tx.clone();
+                    let raw = self.hwnd.0 as isize;
+                    self.runtime.spawn_blocking(move || {
+                        let action = match os_win::dialog_assistant::list_recent_downloads(60) {
+                            Ok(listing) => AssistantAction::BrowseLoaded {
+                                token,
+                                files: assistant_browse_files(&listing),
+                                total: listing.total,
+                                truncated: listing.truncated,
+                            },
+                            Err(message) => AssistantAction::BrowseFailed { token, message },
+                        };
+                        let _ = tx.send(Action::Assistant(action));
+                        wake_ui(raw);
+                    });
+                }
+                AssistantEffect::RecheckStaging { token, paths } => {
+                    let tx = self.action_tx.clone();
+                    let raw = self.hwnd.0 as isize;
+                    self.runtime.spawn_blocking(move || {
+                        let valid = os_win::dialog_assistant::check_staged_paths(&paths);
+                        let _ = tx.send(Action::Assistant(AssistantAction::StagingChecked {
+                            token,
+                            valid,
+                        }));
+                        wake_ui(raw);
+                    });
+                }
+                AssistantEffect::Navigate {
+                    token,
+                    window_id,
+                    pid,
+                    path,
+                } => {
+                    let tx = self.action_tx.clone();
+                    let raw = self.hwnd.0 as isize;
+                    self.runtime.spawn_blocking(move || {
+                        let action = match os_win::dialog_assistant::navigate_to(
+                            window_id,
+                            pid,
+                            &path.replace('/', "\\"),
+                        ) {
+                            Ok(()) => AssistantAction::DialogActionDone { token },
+                            Err(error) => AssistantAction::DialogActionFailed {
+                                token,
+                                message: error.to_string(),
+                            },
+                        };
+                        let _ = tx.send(Action::Assistant(action));
+                        wake_ui(raw);
+                    });
+                }
+                AssistantEffect::FillFileName {
+                    token,
+                    window_id,
+                    pid,
+                    path,
+                } => {
+                    let tx = self.action_tx.clone();
+                    let raw = self.hwnd.0 as isize;
+                    self.runtime.spawn_blocking(move || {
+                        let action =
+                            match os_win::dialog_assistant::set_file_name(window_id, pid, &path) {
+                                Ok(()) => AssistantAction::DialogActionDone { token },
+                                Err(error) => AssistantAction::DialogActionFailed {
+                                    token,
+                                    message: error.to_string(),
+                                },
+                            };
+                        let _ = tx.send(Action::Assistant(action));
+                        wake_ui(raw);
+                    });
+                }
+                AssistantEffect::CopyPath { path } => {
+                    copy_text_to_clipboard(self.hwnd, &path);
+                }
+                AssistantEffect::ReadClipboardImage { token } => {
+                    let tx = self.action_tx.clone();
+                    let raw = self.hwnd.0 as isize;
+                    let pngs = Arc::clone(&self.image_pngs);
+                    if let Ok(mut map) = pngs.lock() {
+                        map.clear();
+                        map.insert(token, Arc::default());
+                    }
+                    self.runtime.spawn_blocking(move || {
+                        let result = read_clipboard_dib()
+                            .and_then(|dib| {
+                                core_media::dib_to_bmp(&dib).ok_or_else(|| {
+                                    "Could not parse the clipboard DIB header.".to_string()
+                                })
+                            })
+                            .and_then(|bmp| {
+                                core_media::normalize_image(
+                                    &bmp,
+                                    64 * 1024 * 1024,
+                                    64 * 1024 * 1024,
+                                    8192,
+                                    320,
+                                    256 * 1024 * 1024,
+                                )
+                                .map_err(|error| error.to_string())
+                            });
+                        let action = match result {
+                            Ok(image) => {
+                                let width = image.width;
+                                let height = image.height;
+                                let preview_width = image.preview_width;
+                                let preview_height = image.preview_height;
+                                let png_len = image.png.len();
+                                let preview = PreviewBitmap {
+                                    width: preview_width,
+                                    height: preview_height,
+                                    bgra: Arc::from(image.preview_bgra),
+                                };
+                                if let Ok(mut map) = pngs.lock() {
+                                    // Discard late results after a close, cancellation or newer request.
+                                    if let Some(slot) = map.get_mut(&token) {
+                                        *slot = Arc::new(image.png);
+                                    }
+                                }
+                                AssistantAction::ImagePreviewReady {
+                                    token,
+                                    width,
+                                    height,
+                                    preview,
+                                    png_len,
+                                }
+                            }
+                            Err(message) => AssistantAction::ImagePreviewFailed { token, message },
+                        };
+                        let _ = tx.send(Action::Assistant(action));
+                        wake_ui(raw);
+                    });
+                }
+                AssistantEffect::CreateTempPng { token, image_token } => {
+                    let tx = self.action_tx.clone();
+                    let raw = self.hwnd.0 as isize;
+                    let pngs = Arc::clone(&self.image_pngs);
+                    let store = Arc::clone(&self.temp_pngs);
+                    self.runtime.spawn_blocking(move || {
+                        let bytes = pngs.lock().ok().and_then(|map| {
+                            map.get(&image_token).filter(|png| !png.is_empty()).cloned()
+                        });
+                        let action = match bytes {
+                            Some(bytes) => {
+                                let created = match store.lock() {
+                                    Ok(mut store) => {
+                                        store.create_png(&bytes).map_err(|error| error.to_string())
+                                    }
+                                    Err(_) => Err("Temporary PNG store lock failed.".into()),
+                                };
+                                match created {
+                                    Ok(path) => AssistantAction::TempPngCreated {
+                                        token,
+                                        name: path
+                                            .file_name()
+                                            .map(|name| name.to_string_lossy().into_owned())
+                                            .unwrap_or_default(),
+                                        path: path.to_string_lossy().into_owned(),
+                                    },
+                                    Err(message) => {
+                                        AssistantAction::TempPngFailed { token, message }
+                                    }
+                                }
+                            }
+                            None => AssistantAction::TempPngFailed {
+                                token,
+                                message: "The image preview expired; paste the image again.".into(),
+                            },
+                        };
+                        let _ = tx.send(Action::Assistant(action));
+                        wake_ui(raw);
+                    });
+                }
+                AssistantEffect::BeginDrag { paths } => {
+                    self.assistant_drag_paths = paths
+                        .into_iter()
+                        .filter(|path| Path::new(path).is_absolute())
+                        .map(|path| VfsPath::from_raw(&path))
+                        .collect();
+                    self.assistant_drag_armed = !self.assistant_drag_paths.is_empty();
+                }
+            }
+        }
+
+        fn assistant_dpi(&self) -> f32 {
+            self.assistant_renderer
+                .as_ref()
+                .map_or(96.0, D2DRenderer::dpi)
+        }
+
+        fn assistant_dip_from_px(&self, x_px: f32, y_px: f32) -> (f32, f32) {
+            let scale = (self.assistant_dpi() / 96.0).max(1.0);
+            (x_px / scale, y_px / scale)
+        }
+
+        fn assistant_viewport_dips(&self) -> (f32, f32) {
+            self.assistant_renderer.as_ref().map_or(
+                (
+                    app_win::assistant_window::ASSISTANT_WIDTH_DIP as f32,
+                    app_win::assistant_window::ASSISTANT_HEIGHT_DIP as f32,
+                ),
+                D2DRenderer::viewport_dips,
+            )
+        }
+
+        fn invalidate_assistant_view(&self) {
+            if let Some(hwnd) = self.assistant_hwnd {
+                if !hwnd.0.is_null() {
+                    let _ = unsafe { InvalidateRect(hwnd, None, false) };
+                }
+            }
+        }
+
+        /// Creates or destroys the independent top-level assistant HWND to match the
+        /// pure state's `open` flag, and repositions it when the bound dialog changes.
+        fn sync_assistant_window(&mut self) {
+            if self.hwnd.0.is_null() {
+                return;
+            }
+            if !self.state.dialog_assistant_open() {
+                if self.assistant_hwnd.is_some() {
+                    self.destroy_assistant_window();
+                }
+                return;
+            }
+            if self.assistant_hwnd.is_none() {
+                self.create_assistant_window();
+                if self.assistant_hwnd.is_none() {
+                    // Avoid retrying a failed graphics initialization on every
+                    // state update. A fresh toolbar click may retry explicitly.
+                    self.dispatch_action(Action::Assistant(AssistantAction::Close));
+                    self.dispatch_action(Action::ShowToast {
+                        level: ToastLevel::Error,
+                        text: i18n::assistant_window_failed(self.lang).to_owned(),
+                    });
+                    return;
+                }
+            }
+            if self.assistant_hwnd.is_some() {
+                let anchor = self
+                    .state
+                    .dialog_assistant()
+                    .attached
+                    .as_ref()
+                    .map(|dialog| dialog.window_id)
+                    .unwrap_or(0);
+                if anchor != self.assistant_anchor {
+                    if self.assistant_anchor != 0 {
+                        os_win::dialog_assistant::release_dialog(self.assistant_anchor);
+                    }
+                    self.assistant_anchor = anchor;
+                    self.position_assistant_window();
+                }
+            }
+        }
+
+        fn create_assistant_window(&mut self) {
+            let Ok(hinstance) = (unsafe { GetModuleHandleW(None) }) else {
+                error!("Could not get the module handle for the dialog assistant");
+                return;
+            };
+            let title = HSTRING::from(format!("FolioTrail · {}", i18n::assistant_title(self.lang)));
+            let ptr = self as *mut AppController;
+            let dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(96) as u32;
+            let (width, height) = app_win::assistant_window::default_size(dpi);
+            // SAFETY: the controller pointer is boxed for the whole message loop and is
+            // stored in GWLP_USERDATA by the new window inside WM_NCCREATE. The class is
+            // registered with assistant_wnd_proc in `run`.
+            let created = unsafe {
+                CreateWindowExW(
+                    WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+                    w!("FolioTrailDialogAssistantWindow"),
+                    PCWSTR(title.as_ptr()),
+                    WS_POPUP | WS_THICKFRAME,
+                    0,
+                    0,
+                    width,
+                    height,
+                    None,
+                    None,
+                    hinstance,
+                    Some(ptr.cast()),
+                )
+            };
+            match created {
+                Ok(hwnd) => {
+                    self.assistant_hwnd = Some(hwnd);
+                    if self.assistant_renderer.is_none() {
+                        error!("Dialog assistant renderer could not be initialized");
+                        self.destroy_assistant_window();
+                        return;
+                    }
+                    self.assistant_anchor = self
+                        .state
+                        .dialog_assistant()
+                        .attached
+                        .as_ref()
+                        .map(|dialog| dialog.window_id)
+                        .unwrap_or(0);
+                    self.position_assistant_window();
+                    self.set_assistant_visible(true);
+                    let _ = unsafe { InvalidateRect(hwnd, None, false) };
+                }
+                Err(error) => {
+                    error!(%error, "Failed to create the dialog assistant window");
+                }
+            }
+        }
+
+        fn destroy_assistant_window(&mut self) {
+            if let Some(hwnd) = self.assistant_hwnd.take() {
+                let _ = unsafe { KillTimer(hwnd, ASSISTANT_TIMER_ID) };
+                let _ = unsafe { DestroyWindow(hwnd) };
+            }
+            self.assistant_renderer = None;
+            self.assistant_hover = None;
+            self.assistant_tracking_mouse = false;
+            self.assistant_visible = false;
+            self.assistant_anchor = 0;
+            self.assistant_anchor_rect = None;
+            self.assistant_drag_armed = false;
+            self.assistant_drag_paths.clear();
+        }
+
+        /// Places the assistant adjacent to the bound dialog (or beside the main window
+        /// when nothing is attached), clamped to the monitor work area of that anchor.
+        fn position_assistant_window(&mut self) {
+            let Some(hwnd) = self.assistant_hwnd else {
+                return;
+            };
+            let mut current_rect = RECT::default();
+            if unsafe { GetWindowRect(hwnd, &mut current_rect) }.is_err() {
+                return;
+            }
+            let desired = (
+                current_rect.right.saturating_sub(current_rect.left),
+                current_rect.bottom.saturating_sub(current_rect.top),
+            );
+            if desired.0 < 1 || desired.1 < 1 {
+                return;
+            }
+            let anchor_hwnd = self
+                .state
+                .dialog_assistant()
+                .attached
+                .as_ref()
+                .map(|dialog| HWND(dialog.window_id as usize as *mut std::ffi::c_void))
+                .unwrap_or(self.hwnd);
+            let mut anchor_rect = RECT::default();
+            if unsafe { GetWindowRect(anchor_hwnd, &mut anchor_rect) }.is_err() {
+                return;
+            }
+            // SAFETY: read-only monitor/work-area query for the anchor window.
+            let monitor = unsafe { MonitorFromWindow(anchor_hwnd, MONITOR_DEFAULTTONEAREST) };
+            let mut info = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if !unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
+                return;
+            }
+            let dialog_rect = app_win::assistant_window::RectI::new(
+                anchor_rect.left,
+                anchor_rect.top,
+                anchor_rect.right,
+                anchor_rect.bottom,
+            );
+            let work = app_win::assistant_window::RectI::new(
+                info.rcWork.left,
+                info.rcWork.top,
+                info.rcWork.right,
+                info.rcWork.bottom,
+            );
+            let dpi = self.assistant_dpi().max(96.0) as u32;
+            let gap = app_win::assistant_window::scale_dip(
+                app_win::assistant_window::ASSISTANT_GAP_DIP,
+                dpi,
+            );
+            let placed = app_win::assistant_window::place_adjacent(dialog_rect, desired, work, gap);
+            let _ = unsafe {
+                SetWindowPos(
+                    hwnd,
+                    None,
+                    placed.left,
+                    placed.top,
+                    placed.width(),
+                    placed.height(),
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                )
+            };
+            if self.state.dialog_assistant().attached.is_some() {
+                self.assistant_anchor_rect = Some((
+                    anchor_rect.left,
+                    anchor_rect.top,
+                    anchor_rect.right,
+                    anchor_rect.bottom,
+                ));
+            } else {
+                self.assistant_anchor_rect = None;
+            }
+        }
+
+        fn set_assistant_visible(&mut self, visible: bool) {
+            let Some(hwnd) = self.assistant_hwnd else {
+                return;
+            };
+            if self.assistant_visible == visible {
+                return;
+            }
+            if visible {
+                // SAFETY: SW_SHOWNOACTIVATE shows the window without stealing focus.
+                let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
+            } else {
+                // SAFETY: hide the companion; the HWND and renderer remain alive for
+                // instant re-show when the bound dialog returns to the foreground.
+                let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
+                self.assistant_hover = None;
+                self.assistant_tracking_mouse = false;
+            }
+            self.assistant_visible = visible;
+        }
+
+        fn on_assistant_timer(&mut self) {
+            if !self.state.dialog_assistant_open() {
+                return;
+            }
+            let Some(hwnd) = self.assistant_hwnd else {
+                return;
+            };
+            if self.state.dialog_assistant().enabled {
+                let previous = self.state.dialog_assistant().places.clone();
+                self.state.rebuild_assistant_places();
+                if previous != self.state.dialog_assistant().places {
+                    self.invalidate_assistant_view();
+                }
+            }
+            let mut dialog_hwnd = HWND::default();
+            let mut target_minimized = false;
+            if let Some(attached) = self.state.dialog_assistant().attached.clone() {
+                if !os_win::dialog_assistant::dialog_alive(attached.window_id, attached.pid) {
+                    os_win::dialog_assistant::release_dialog(attached.window_id);
+                    self.dispatch_action(Action::Assistant(AssistantAction::DialogClosed));
+                    return;
+                }
+                dialog_hwnd = HWND(attached.window_id as usize as *mut std::ffi::c_void);
+                target_minimized = unsafe { IsIconic(dialog_hwnd) }.as_bool();
+            }
+            let foreground = unsafe { GetForegroundWindow() };
+            let picker_foreground = self.state.dialog_assistant().enabled
+                && dialog_hwnd.0.is_null()
+                && os_win::dialog_assistant::is_file_dialog(foreground);
+            if picker_foreground
+                && !self.state.dialog_assistant().enumerating
+                && !self.state.dialog_assistant().attaching
+                && !self
+                    .state
+                    .dialog_assistant()
+                    .candidates
+                    .iter()
+                    .any(|candidate| candidate.window_id == foreground.0 as usize as u64)
+            {
+                self.dispatch_action(Action::Assistant(AssistantAction::EnumerateDialogs));
+            }
+            let owner_foreground = picker_foreground
+                || foreground == hwnd
+                || foreground == self.hwnd
+                || (!dialog_hwnd.0.is_null() && foreground == dialog_hwnd);
+            let want =
+                app_win::assistant_window::should_show(true, target_minimized, owner_foreground);
+            if want {
+                if !self.assistant_visible {
+                    self.set_assistant_visible(true);
+                    self.position_assistant_window();
+                } else if let Some(attached) = self.state.dialog_assistant().attached.as_ref() {
+                    let target = HWND(attached.window_id as usize as *mut std::ffi::c_void);
+                    let mut current = RECT::default();
+                    if unsafe { GetWindowRect(target, &mut current) }.is_ok() {
+                        let rect = app_win::assistant_window::RectI::new(
+                            current.left,
+                            current.top,
+                            current.right,
+                            current.bottom,
+                        );
+                        if app_win::assistant_window::rect_changed(self.assistant_anchor_rect, rect)
+                        {
+                            self.position_assistant_window();
+                        }
+                    }
+                }
+            } else if self.assistant_visible {
+                self.set_assistant_visible(false);
+            }
+        }
+
+        fn handle_assistant_key(&mut self, vk: u16, shift: bool) {
+            if vk == u16::from(b'V') && key_down(VK_CONTROL.0) {
+                let ui = self.state.dialog_assistant();
+                if !ui.enabled {
+                    return;
+                }
+                let action = if ui
+                    .attached
+                    .as_ref()
+                    .is_some_and(|d| d.kind == AssistantDialogKind::Open)
+                {
+                    AssistantAction::QuickImage
+                } else {
+                    self.dispatch_action(Action::Assistant(AssistantAction::SelectTab(
+                        AssistantTab::Image,
+                    )));
+                    AssistantAction::PasteImage
+                };
+                self.dispatch_action(Action::Assistant(action));
+                return;
+            }
+            if vk == VK_RETURN.0 && self.state.dialog_assistant().tab == AssistantTab::Places {
+                if let Some(index) = self.state.dialog_assistant().selected_place {
+                    self.dispatch_action(Action::Assistant(AssistantAction::JumpToPlace(index)));
+                }
+                return;
+            }
+            if vk == VK_ESCAPE.0 {
+                self.dispatch_action(Action::Assistant(AssistantAction::Escape));
+            } else if vk == VK_TAB.0 {
+                let tabs = AssistantTab::ALL;
+                let current = self.state.dialog_assistant().tab;
+                let position = tabs.iter().position(|tab| *tab == current).unwrap_or(0);
+                let next = if shift {
+                    (position + tabs.len() - 1) % tabs.len()
+                } else {
+                    (position + 1) % tabs.len()
+                };
+                self.dispatch_action(Action::Assistant(AssistantAction::SelectTab(tabs[next])));
+            } else if vk == VK_UP.0 || vk == VK_DOWN.0 {
+                let tab = self.state.dialog_assistant().tab;
+                let action = match tab {
+                    AssistantTab::Places => {
+                        let (len, current) = {
+                            let ui = self.state.dialog_assistant();
+                            (ui.places.len(), ui.selected_place)
+                        };
+                        if len == 0 {
+                            None
+                        } else {
+                            let next = if vk == VK_UP.0 {
+                                current.map_or(len - 1, |p| p.saturating_sub(1))
+                            } else {
+                                current.map_or(0, |p| (p + 1).min(len - 1))
+                            };
+                            Some(AssistantAction::SelectPlace(next))
+                        }
+                    }
+                    AssistantTab::Staging => {
+                        let (len, current) = {
+                            let ui = self.state.dialog_assistant();
+                            (ui.staging.len(), ui.selected_staged)
+                        };
+                        if len == 0 {
+                            None
+                        } else {
+                            let next = if vk == VK_UP.0 {
+                                current.map_or(len - 1, |p| p.saturating_sub(1))
+                            } else {
+                                current.map_or(0, |p| (p + 1).min(len - 1))
+                            };
+                            Some(AssistantAction::SelectStaged(next))
+                        }
+                    }
+                    AssistantTab::Image => None,
+                };
+                if let Some(action) = action {
+                    self.dispatch_action(Action::Assistant(action));
+                }
+            }
+        }
+
         fn maybe_auto_checkpoint_history(&mut self) {
             if self.state.history_open() {
                 return;
@@ -3186,7 +4419,7 @@ mod win_main {
         let _ =
             unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
 
-        let (left_start, right_start, smoke_exit_ms) = parse_cli_args();
+        let (left_start, right_start, smoke_exit_ms, open_compare) = parse_cli_args();
         let (controller, init_effects) =
             AppController::new(left_start, right_start, smoke_exit_ms)?;
         let controller_ptr = Box::into_raw(Box::new(controller));
@@ -3211,6 +4444,23 @@ mod win_main {
             // SAFETY: Reclaim box if class registration fails.
             let _ = unsafe { Box::from_raw(controller_ptr) };
             return Err(ShellError::Win32(windows::core::Error::from_win32()));
+        }
+
+        let assistant_class = w!("FolioTrailDialogAssistantWindow");
+        let assistant_wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(assistant_wnd_proc),
+            hInstance: hinstance.into(),
+            // SAFETY: Standard arrow cursor.
+            hCursor: unsafe { LoadCursorW(None, IDC_ARROW) }?,
+            lpszClassName: assistant_class,
+            ..Default::default()
+        };
+        // SAFETY: Registers the separate top-level assistant class. A failure only
+        // disables the optional floating window; the main application still runs.
+        if unsafe { RegisterClassExW(&assistant_wc) } == 0 {
+            error!("Failed to register the dialog assistant window class");
         }
 
         let title = HSTRING::from("FolioTrail");
@@ -3245,6 +4495,28 @@ mod win_main {
         }
 
         let mut msg = MSG::default();
+        let smoke_assistant = smoke_exit_ms.is_some()
+            && std::env::var("FOLIOTRAIL_SMOKE_ASSISTANT").as_deref() == Ok("1");
+        // --compare only opens the sheet. Automated scanning is restricted to
+        // the explicit, timed smoke test with two caller-supplied directories.
+        let smoke_compare = open_compare
+            && !smoke_assistant
+            && smoke_exit_ms.is_some()
+            && std::env::var("FOLIOTRAIL_SMOKE_COMPARE").as_deref() == Ok("1");
+        if open_compare && !smoke_assistant {
+            // SAFETY: the controller lives until the message loop exits.
+            unsafe { (*controller_ptr).dispatch_action(Action::Compare(CompareAction::Open)) };
+            if smoke_compare {
+                // SAFETY: as above. The scan is read-only and never starts a merge.
+                unsafe {
+                    (*controller_ptr).dispatch_action(Action::Compare(CompareAction::StartScan))
+                };
+            }
+        }
+        if smoke_assistant {
+            // SAFETY: the controller remains alive until the message loop exits.
+            unsafe { (*controller_ptr).dispatch_action(Action::Assistant(AssistantAction::Open)) };
+        }
         // SAFETY: Blocking Win32 message loop -> ~0% idle CPU/GPU usage.
         while unsafe { GetMessageW(&mut msg, None, 0, 0) }.as_bool() {
             unsafe {
@@ -3254,17 +4526,26 @@ mod win_main {
         }
 
         // SAFETY: Window destroyed; reclaim controller cleanly.
-        let _ = unsafe { Box::from_raw(controller_ptr) };
+        let controller = unsafe { Box::from_raw(controller_ptr) };
+        if smoke_compare && !controller.comparison_painted {
+            return Err(ShellError::CompareFrameMissing);
+        }
+        if smoke_assistant && !controller.assistant_painted {
+            return Err(ShellError::AssistantFrameMissing);
+        }
         Ok(())
     }
 
-    fn parse_cli_args() -> (VfsPath, VfsPath, Option<u32>) {
+    fn parse_cli_args() -> (VfsPath, VfsPath, Option<u32>, bool) {
+        let mut compare = false;
         let mut positional = Vec::new();
         let mut smoke_exit_ms = None;
         let mut args = std::env::args().skip(1);
 
         while let Some(arg) = args.next() {
-            if arg == "--smoke-exit-ms" {
+            if arg == "--compare" {
+                compare = true;
+            } else if arg == "--smoke-exit-ms" {
                 if let Some(val) = args.next() {
                     if let Ok(ms) = val.parse::<u32>() {
                         smoke_exit_ms = Some(ms);
@@ -3288,7 +4569,7 @@ mod win_main {
             .map(|s| VfsPath::from_raw(s))
             .unwrap_or_else(VfsPath::volumes_root);
 
-        (left, right, smoke_exit_ms)
+        (left, right, smoke_exit_ms, compare && positional.len() == 2)
     }
 
     fn sidebar_shortcut(ctrl: bool, shift: bool, vk: u16) -> bool {
@@ -3308,6 +4589,304 @@ mod win_main {
         let x = (lparam.0 & 0xFFFF) as i16 as f32;
         let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
         (x, y)
+    }
+
+    /// Window procedure of the standalone dialog-assistant top-level window. It shares the
+    /// `AppController`/pure state with the main window but has its own HWND, D2D swap chain,
+    /// hover state, timer and input routing. Destroying it never posts a quit message.
+    unsafe extern "system" fn assistant_wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        if msg == WM_NCCREATE {
+            // SAFETY: `lparam` points to CREATESTRUCTW supplied by CreateWindowExW.
+            let cs = &*(lparam.0 as *const windows::Win32::UI::WindowsAndMessaging::CREATESTRUCTW);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        }
+        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut AppController;
+        if ptr.is_null() {
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        }
+        // SAFETY: The controller lives until the main message loop exits; the assistant is
+        // destroyed before the controller is reclaimed.
+        let ctrl = &mut *ptr;
+
+        match msg {
+            // The assistant supplies its own frame and resize hit tests. Keep the
+            // client area equal to the placement rectangle, including at high DPI.
+            WM_NCCALCSIZE => LRESULT(0),
+            windows::Win32::UI::WindowsAndMessaging::WM_GETMINMAXINFO if lparam.0 != 0 => {
+                // SAFETY: Windows supplies a writable MINMAXINFO for this message only.
+                let info =
+                    &mut *(lparam.0 as *mut windows::Win32::UI::WindowsAndMessaging::MINMAXINFO);
+                let (w, h) = app_win::assistant_window::minimum_size(GetDpiForWindow(hwnd).max(96));
+                info.ptMinTrackSize = POINT { x: w, y: h };
+                LRESULT(0)
+            }
+            WM_CREATE => {
+                ctrl.assistant_hwnd = Some(hwnd);
+                let mut rc = RECT::default();
+                let _ = GetClientRect(hwnd, &mut rc);
+                let dpi = GetDpiForWindow(hwnd).max(96) as f32;
+                match D2DRenderer::new(
+                    hwnd,
+                    (rc.right - rc.left).max(1) as u32,
+                    (rc.bottom - rc.top).max(1) as u32,
+                    dpi,
+                ) {
+                    Ok(mut renderer) => {
+                        renderer.set_lang(ctrl.lang);
+                        ctrl.assistant_renderer = Some(renderer);
+                    }
+                    Err(err) => {
+                        error!(error = %err, "Failed to initialize dialog assistant renderer");
+                    }
+                }
+                let _ = SetTimer(hwnd, ASSISTANT_TIMER_ID, 1000, None);
+                LRESULT(0)
+            }
+
+            WM_SIZE => {
+                let w = (lparam.0 & 0xFFFF) as u32;
+                let h = ((lparam.0 >> 16) & 0xFFFF) as u32;
+                let dpi = GetDpiForWindow(hwnd).max(96) as f32;
+                if let Some(renderer) = &mut ctrl.assistant_renderer {
+                    if let Err(err) = renderer.resize(w, h, dpi) {
+                        error!(error = %err, "Dialog assistant renderer resize failed");
+                    }
+                }
+                let _ = InvalidateRect(hwnd, None, false);
+                LRESULT(0)
+            }
+
+            WM_DPICHANGED => {
+                let new_dpi = (wparam.0 & 0xFFFF) as f32;
+                // SAFETY: `lparam` points to the suggested rectangle from Windows.
+                let suggested = &*(lparam.0 as *const RECT);
+                let _ = SetWindowPos(
+                    hwnd,
+                    None,
+                    suggested.left,
+                    suggested.top,
+                    suggested.right - suggested.left,
+                    suggested.bottom - suggested.top,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+                let mut rc = RECT::default();
+                let _ = GetClientRect(hwnd, &mut rc);
+                if let Some(renderer) = &mut ctrl.assistant_renderer {
+                    let _ = renderer.resize(
+                        (rc.right - rc.left).max(1) as u32,
+                        (rc.bottom - rc.top).max(1) as u32,
+                        new_dpi.max(96.0),
+                    );
+                }
+                ctrl.position_assistant_window();
+                let _ = InvalidateRect(hwnd, None, false);
+                LRESULT(0)
+            }
+
+            WM_PAINT => {
+                let vm = ctrl.state.view_model();
+                let hover = ctrl.assistant_hover;
+                if let Some(renderer) = &mut ctrl.assistant_renderer {
+                    if let Err(err) = renderer.render_assistant(&vm, hover) {
+                        error!(error = %err, "Dialog assistant paint failed");
+                    } else if !ctrl.assistant_painted && hwnd != ctrl.hwnd {
+                        ctrl.assistant_painted = true;
+                        if ctrl.smoke_exit_ms.is_some() {
+                            info!("Independent assistant frame presented");
+                        }
+                    }
+                }
+                let _ = ValidateRect(hwnd, None);
+                LRESULT(0)
+            }
+
+            WM_MOUSEMOVE => {
+                if !ctrl.assistant_tracking_mouse {
+                    let mut tme = TRACKMOUSEEVENT {
+                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: hwnd,
+                        dwHoverTime: 0,
+                    };
+                    let _ = TrackMouseEvent(&mut tme);
+                    ctrl.assistant_tracking_mouse = true;
+                }
+                let (x_px, y_px) = mouse_coords(lparam);
+                let (x, y) = ctrl.assistant_dip_from_px(x_px, y_px);
+                let (w, h) = ctrl.assistant_viewport_dips();
+                let vm = ctrl.state.view_model();
+                let hover = app_win::assistant_layout::assistant_window_hit_test(w, h, &vm, x, y);
+                if hover != ctrl.assistant_hover {
+                    ctrl.assistant_hover = hover;
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
+                LRESULT(0)
+            }
+
+            WM_MOUSELEAVE => {
+                ctrl.assistant_tracking_mouse = false;
+                ctrl.assistant_hover = None;
+                let _ = InvalidateRect(hwnd, None, false);
+                let should_drag = ctrl.assistant_drag_armed
+                    && !ctrl.assistant_drag_paths.is_empty()
+                    && key_down(1);
+                if should_drag {
+                    let external = std::mem::take(&mut ctrl.assistant_drag_paths);
+                    let tx = ctrl.action_tx.clone();
+                    let raw = hwnd.0 as isize;
+                    ctrl.runtime.spawn(async move {
+                        use os_win::ipc::{Reply, Request};
+                        let files = external
+                            .iter()
+                            .map(|p| p.to_platform_display(true).into())
+                            .collect();
+                        if !matches!(
+                            os_win::ipc::shell(Request::DragCopy(files), CancellationToken::new())
+                                .await,
+                            Ok(Reply::Ok)
+                        ) {
+                            let _ = tx.send(Action::ShowToast {
+                                level: ToastLevel::Warning,
+                                text: "External drag unavailable or timed out. Try Ctrl+C.".into(),
+                            });
+                            wake_ui(raw);
+                        }
+                    });
+                } else {
+                    ctrl.assistant_drag_paths.clear();
+                }
+                ctrl.assistant_drag_armed = false;
+                LRESULT(0)
+            }
+
+            WM_LBUTTONDOWN => {
+                let (x_px, y_px) = mouse_coords(lparam);
+                let (x, y) = ctrl.assistant_dip_from_px(x_px, y_px);
+                let (w, h) = ctrl.assistant_viewport_dips();
+                let vm = ctrl.state.view_model();
+                if let Some(hit) =
+                    app_win::assistant_layout::assistant_window_hit_test(w, h, &vm, x, y)
+                {
+                    ctrl.handle_assistant_hit(hit);
+                }
+                LRESULT(0)
+            }
+
+            WM_LBUTTONUP => {
+                ctrl.assistant_drag_armed = false;
+                ctrl.assistant_drag_paths.clear();
+                LRESULT(0)
+            }
+
+            WM_MOUSEWHEEL => {
+                let wheel_delta = ((wparam.0 >> 16) & 0xFFFF) as i16;
+                let mut point = POINT {
+                    x: (lparam.0 & 0xFFFF) as i16 as i32,
+                    y: ((lparam.0 >> 16) & 0xFFFF) as i16 as i32,
+                };
+                let _ = ScreenToClient(hwnd, &mut point);
+                if wheel_delta != 0 && ctrl.state.dialog_assistant().tab == AssistantTab::Places {
+                    ctrl.dispatch_action(Action::Assistant(AssistantAction::PageBrowse(
+                        if wheel_delta < 0 { 1 } else { -1 },
+                    )));
+                }
+                LRESULT(0)
+            }
+
+            WM_KEYDOWN => {
+                let vk = wparam.0 as u16;
+                let shift = (GetKeyState(i32::from(VK_SHIFT.0)) & (1i16 << 15)) != 0;
+                if lparam.0 & (1 << 30) == 0 {
+                    ctrl.handle_assistant_key(vk, shift);
+                }
+                LRESULT(0)
+            }
+
+            WM_NCHITTEST => {
+                let mut wr = RECT::default();
+                let _ = GetWindowRect(hwnd, &mut wr);
+                let sx = (lparam.0 & 0xFFFF) as i16 as i32;
+                let sy = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+                let scale = (ctrl.assistant_dpi() / 96.0).max(1.0);
+                let border = ((6.0 * scale).round() as i32).max(1);
+                let on_left = sx < wr.left + border;
+                let on_right = sx >= wr.right - border;
+                let on_top = sy < wr.top + border;
+                let on_bottom = sy >= wr.bottom - border;
+                if on_top && on_left {
+                    return LRESULT(HTTOPLEFT as isize);
+                }
+                if on_top && on_right {
+                    return LRESULT(HTTOPRIGHT as isize);
+                }
+                if on_bottom && on_left {
+                    return LRESULT(HTBOTTOMLEFT as isize);
+                }
+                if on_bottom && on_right {
+                    return LRESULT(HTBOTTOMRIGHT as isize);
+                }
+                if on_left {
+                    return LRESULT(HTLEFT as isize);
+                }
+                if on_right {
+                    return LRESULT(HTRIGHT as isize);
+                }
+                if on_top {
+                    return LRESULT(HTTOP as isize);
+                }
+                if on_bottom {
+                    return LRESULT(HTBOTTOM as isize);
+                }
+                let mut point = POINT { x: sx, y: sy };
+                let _ = ScreenToClient(hwnd, &mut point);
+                let (x, y) = ctrl.assistant_dip_from_px(point.x as f32, point.y as f32);
+                let (w, h) = ctrl.assistant_viewport_dips();
+                let vm = ctrl.state.view_model();
+                let hit = app_win::assistant_layout::assistant_window_hit_test(w, h, &vm, x, y);
+                if hit.is_none() && y < 58.0 {
+                    LRESULT(HTCAPTION as isize)
+                } else {
+                    LRESULT(HTCLIENT as isize)
+                }
+            }
+
+            WM_CLOSE => {
+                ctrl.dispatch_action(Action::Assistant(AssistantAction::Close));
+                LRESULT(0)
+            }
+
+            WM_TIMER => {
+                if wparam.0 == ASSISTANT_TIMER_ID {
+                    ctrl.on_assistant_timer();
+                }
+                LRESULT(0)
+            }
+
+            WM_DESTROY => {
+                if ctrl.assistant_anchor != 0 {
+                    os_win::dialog_assistant::release_dialog(ctrl.assistant_anchor);
+                }
+                ctrl.assistant_hwnd = None;
+                ctrl.assistant_renderer = None;
+                ctrl.assistant_hover = None;
+                ctrl.assistant_tracking_mouse = false;
+                ctrl.assistant_visible = false;
+                ctrl.assistant_anchor = 0;
+                ctrl.assistant_anchor_rect = None;
+                ctrl.assistant_drag_armed = false;
+                ctrl.assistant_drag_paths.clear();
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                LRESULT(0)
+            }
+
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
     }
 
     unsafe extern "system" fn wnd_proc(
@@ -3499,6 +5078,14 @@ mod win_main {
                 if let (Some(renderer), Some(vm)) = (&mut ctrl.renderer, &ctrl.cached_vm) {
                     match renderer.render(vm, hover) {
                         Ok(layout) => {
+                            if ctrl.smoke_exit_ms.is_some() && !ctrl.comparison_painted {
+                                if let Some(report) =
+                                    vm.compare.as_ref().and_then(|v| v.result.as_ref())
+                                {
+                                    ctrl.comparison_painted = true;
+                                    info!(counts = ?report.counts, "Comparison frame presented");
+                                }
+                            }
                             ctrl.cached_layout = Some((w_dip, h_dip, layout));
                         }
                         Err(err) => {
@@ -3604,6 +5191,14 @@ mod win_main {
                         let _ = UpdateWindow(hwnd);
                         return LRESULT(0);
                     }
+                    if ctrl.handle_compare_hit(hit) {
+                        let _ = UpdateWindow(hwnd);
+                        return LRESULT(0);
+                    }
+                    if ctrl.handle_assistant_toolbar(hit) {
+                        let _ = UpdateWindow(hwnd);
+                        return LRESULT(0);
+                    }
                 }
 
                 match hit_test(&layout, &vm, x, y) {
@@ -3691,7 +5286,11 @@ mod win_main {
                         if let Some(renderer) = &mut ctrl.renderer {
                             renderer.set_lang(ctrl.lang);
                         }
+                        if let Some(renderer) = &mut ctrl.assistant_renderer {
+                            renderer.set_lang(ctrl.lang);
+                        }
                         ctrl.paint_now();
+                        ctrl.invalidate_assistant_view();
                     }
                     Some(HitTarget::ToggleTheme) => {
                         ctrl.dispatch_action(Action::ToggleTheme);
@@ -3846,7 +5445,7 @@ mod win_main {
 
             // Right-click opens flattened context menu (`SHL-01`) with instant synchronous paint.
             WM_RBUTTONUP => {
-                if ctrl.state.history_open() {
+                if ctrl.state.history_open() || ctrl.state.compare_open() {
                     return LRESULT(0);
                 }
                 let (x_px, y_px) = mouse_coords(lparam);
@@ -3880,7 +5479,7 @@ mod win_main {
             }
 
             windows::Win32::UI::WindowsAndMessaging::WM_DROPFILES => {
-                if ctrl.state.history_open() {
+                if ctrl.state.history_open() || ctrl.state.compare_open() {
                     return LRESULT(0);
                 }
                 if let Some((point, paths)) = os_win::drop_files::receive(wparam) {
@@ -3900,7 +5499,7 @@ mod win_main {
                 LRESULT(0)
             }
             WM_LBUTTONUP => {
-                if ctrl.state.history_open() {
+                if ctrl.state.history_open() || ctrl.state.compare_open() {
                     return LRESULT(0);
                 }
                 ctrl.external_drag.clear();
@@ -3917,7 +5516,7 @@ mod win_main {
 
             // Mouse side buttons trigger strictly on button-up per AGENTS.md & Muscle-Memory #5.
             WM_XBUTTONUP => {
-                if ctrl.state.history_open() {
+                if ctrl.state.history_open() || ctrl.state.compare_open() {
                     return LRESULT(0);
                 }
                 let xbutton = ((wparam.0 >> 16) & 0xFFFF) as u16;
@@ -3965,6 +5564,14 @@ mod win_main {
                             content_height_px: content_h,
                         });
                         let _ = UpdateWindow(hwnd);
+                    }
+                    return LRESULT(0);
+                }
+                if ctrl.state.compare_open() {
+                    if wheel_delta != 0 {
+                        ctrl.dispatch_action(Action::Compare(CompareAction::Page(
+                            if wheel_delta < 0 { 1 } else { -1 },
+                        )));
                     }
                     return LRESULT(0);
                 }
@@ -4056,6 +5663,55 @@ mod win_main {
                         ctrl.dispatch_action(Action::CloseHistory);
                     } else {
                         ctrl.dispatch_action(Action::OpenHistory);
+                    }
+                    return LRESULT(0);
+                }
+                if ctrl.state.compare_open() {
+                    if lparam.0 & (1 << 30) == 0 {
+                        if vk == VK_ESCAPE.0 {
+                            ctrl.dispatch_action(Action::Compare(CompareAction::Escape));
+                        } else if vk == VK_UP.0 || vk == VK_DOWN.0 {
+                            let Some(ui) = ctrl.state.compare() else {
+                                return LRESULT(0);
+                            };
+                            let rows = ui.visible_rows();
+                            if !rows.is_empty() {
+                                let position = ui.selected_row.and_then(|selected| {
+                                    rows.iter().position(|row| *row == selected)
+                                });
+                                let next = if vk == VK_UP.0 {
+                                    position.map_or(rows.len() - 1, |p| p.saturating_sub(1))
+                                } else {
+                                    position.map_or(0, |p| (p + 1).min(rows.len() - 1))
+                                };
+                                let row = rows[next];
+                                ctrl.dispatch_action(Action::Compare(CompareAction::SelectRow(
+                                    row,
+                                )));
+                            }
+                        } else if vk == VK_PRIOR.0 {
+                            let has_plan = ctrl.state.compare().is_some_and(|ui| ui.plan.is_some());
+                            ctrl.dispatch_action(Action::Compare(if has_plan {
+                                CompareAction::PlanPage(-1)
+                            } else {
+                                CompareAction::Page(-1)
+                            }));
+                        } else if vk == VK_NEXT.0 {
+                            let has_plan = ctrl.state.compare().is_some_and(|ui| ui.plan.is_some());
+                            ctrl.dispatch_action(Action::Compare(if has_plan {
+                                CompareAction::PlanPage(1)
+                            } else {
+                                CompareAction::Page(1)
+                            }));
+                        } else if vk == VK_BACK.0 {
+                            let mut path = ctrl
+                                .state
+                                .compare()
+                                .map(|ui| ui.output_path.clone())
+                                .unwrap_or_default();
+                            path.pop();
+                            ctrl.dispatch_action(Action::Compare(CompareAction::SetOutput(path)));
+                        }
                     }
                     return LRESULT(0);
                 }
@@ -4414,6 +6070,20 @@ mod win_main {
                 if ctrl.state.history_open() {
                     return LRESULT(0);
                 }
+                if ctrl.state.compare_open() {
+                    if let Some(ch) = char::from_u32(wparam.0 as u32) {
+                        if !ch.is_control() {
+                            let mut path = ctrl
+                                .state
+                                .compare()
+                                .map(|ui| ui.output_path.clone())
+                                .unwrap_or_default();
+                            path.push(ch);
+                            ctrl.dispatch_action(Action::Compare(CompareAction::SetOutput(path)));
+                        }
+                    }
+                    return LRESULT(0);
+                }
                 if let Some(ch) = char::from_u32(wparam.0 as u32) {
                     if !ch.is_control() {
                         if ctrl.state.inline_rename.is_some() {
@@ -4480,6 +6150,7 @@ mod win_main {
             }
 
             WM_DESTROY => {
+                ctrl.destroy_assistant_window();
                 for ctl in ctrl.controls.values() {
                     ctl.cancel()
                 }

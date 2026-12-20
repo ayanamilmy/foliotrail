@@ -19,6 +19,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
 windows-core.workspace = true
 windows = { workspace = true, features = [
     "Foundation_Numerics",

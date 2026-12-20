@@ -565,3 +565,15 @@ pub fn draw_merge_icon(ctx: &ID2D1DeviceContext, r: RectF, brush: &ID2D1SolidCol
     line(ctx, cx + 5.5, cy - 1.0, cx, cy + 2.0, brush, STROKE);
     line(ctx, cx, cy + 2.0, cx, cy + 5.5, brush, STROKE);
 }
+
+pub fn draw_check(ctx: &ID2D1DeviceContext, r: RectF, brush: &ID2D1SolidColorBrush) {
+    let x = (r.left + r.right) * 0.5;
+    let y = (r.top + r.bottom) * 0.5;
+    line(ctx, x - 5.0, y, x - 1.0, y + 4.0, brush, 2.0);
+    line(ctx, x - 1.0, y + 4.0, x + 5.0, y - 4.0, brush, 2.0);
+}
+pub fn draw_swap(ctx: &ID2D1DeviceContext, r: RectF, brush: &ID2D1SolidColorBrush) {
+    let y = (r.top + r.bottom) * 0.5;
+    draw_arrow_right(ctx, RectF::new(r.left, y - 8.0, r.right, y), brush);
+    draw_arrow_left(ctx, RectF::new(r.left, y, r.right, y + 8.0), brush);
+}

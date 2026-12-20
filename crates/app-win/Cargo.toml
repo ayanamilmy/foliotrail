@@ -13,6 +13,7 @@ core-index.workspace = true
 core-history.workspace = true
 core-git.workspace = true
 core-model.workspace = true
+core-media.workspace = true
 core-ops.workspace = true
 core-state.workspace = true
 core-vfs.workspace = true

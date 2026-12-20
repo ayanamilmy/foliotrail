@@ -7,6 +7,8 @@ use core_state::{
 };
 use ui_tokens::{ChromeMetrics, Spacing};
 
+use crate::assistant_layout::AssistantHit;
+use crate::compare_layout::{compare_hit_test, CompareHit};
 use crate::history_layout::history_hit_test;
 
 pub const TAB_CHIP_WIDTH: f32 = 168.0;
@@ -84,6 +86,8 @@ pub struct ToolbarLayout {
     pub search_box: RectF,
     pub search_clear: RectF,
     pub btn_history: RectF,
+    pub btn_compare: RectF,
+    pub btn_assistant: RectF,
     pub btn_view_mode: RectF,
     pub btn_split: RectF,
     pub btn_preview: RectF,
@@ -160,6 +164,8 @@ pub enum HitTarget {
     SearchClear,
     ToggleViewMode,
     ToggleHistory,
+    ToggleCompare,
+    ToggleAssistant,
     ToggleSplitPane,
     TogglePreviewPane,
     ToggleLanguage,
@@ -247,6 +253,8 @@ pub enum HitTarget {
     HistoryRecoveryRetry,
     HistoryRecoveryAccept,
     HistoryRecoveryExport,
+    Compare(CompareHit),
+    Assistant(AssistantHit),
 }
 
 pub fn compute_window_layout(width: f32, height: f32, vm: &ViewModel) -> WindowLayout {
@@ -307,7 +315,13 @@ pub fn compute_window_layout(width: f32, height: f32, vm: &ViewModel) -> WindowL
     let btn_view_mode = RectF::new(rx - TOOLBAR_BTN_SIZE, cy_top, rx, cy_bottom);
     rx -= TOOLBAR_BTN_SIZE + TOOLBAR_BTN_GAP;
     let btn_history = RectF::new(rx - TOOLBAR_BTN_SIZE, cy_top, rx, cy_bottom);
-    rx -= TOOLBAR_BTN_SIZE + Spacing::S8;
+    rx -= TOOLBAR_BTN_SIZE + TOOLBAR_BTN_GAP;
+    let compare_w = if w >= 900.0 { 108.0 } else { TOOLBAR_BTN_SIZE };
+    let btn_compare = RectF::new(rx - compare_w, cy_top, rx, cy_bottom);
+    rx -= compare_w + TOOLBAR_BTN_GAP;
+    let assistant_w = if w >= 900.0 { 112.0 } else { TOOLBAR_BTN_SIZE };
+    let btn_assistant = RectF::new(rx - assistant_w, cy_top, rx, cy_bottom);
+    rx -= assistant_w + Spacing::S8;
 
     let search_w = if w >= 1000.0 { 232.0 } else { 172.0 };
     let search_box = RectF::new((rx - search_w).max(lx + 160.0), cy_top, rx, cy_bottom);
@@ -342,6 +356,8 @@ pub fn compute_window_layout(width: f32, height: f32, vm: &ViewModel) -> WindowL
         search_box,
         search_clear,
         btn_history,
+        btn_compare,
+        btn_assistant,
         btn_view_mode,
         btn_split,
         btn_preview,
@@ -937,6 +953,12 @@ pub fn hit_test(layout: &WindowLayout, vm: &ViewModel, x: f32, y: f32) -> Option
         if tb.btn_history.contains(x, y) {
             return Some(HitTarget::ToggleHistory);
         }
+        if tb.btn_compare.contains(x, y) {
+            return Some(HitTarget::ToggleCompare);
+        }
+        if tb.btn_assistant.contains(x, y) {
+            return Some(HitTarget::ToggleAssistant);
+        }
         if tb.btn_split.contains(x, y) {
             return Some(HitTarget::ToggleSplitPane);
         }
@@ -973,6 +995,9 @@ pub fn hit_test(layout: &WindowLayout, vm: &ViewModel, x: f32, y: f32) -> Option
     // stay available. Dialog clicks are resolved inside the history layout.
     if vm.history.is_some() {
         return history_hit_test(layout, vm, x, y);
+    }
+    if vm.compare.is_some() {
+        return compare_hit_test(layout, vm, x, y);
     }
 
     // 3. Status Bar
@@ -1197,5 +1222,229 @@ mod tests {
             ),
             Some(HitTarget::CycleDensity)
         );
+    }
+
+    #[test]
+    fn compare_entry_and_sheet_controls_are_hittable() -> Result<(), Box<dyn std::error::Error>> {
+        let (mut state, _) = AppState::new(
+            VfsPath::from_raw("C:/Left"),
+            VfsPath::from_raw("C:/Right"),
+            None,
+        );
+        let vm = state.view_model();
+        let layout = compute_window_layout(1360.0, 840.0, &vm);
+        let compare = layout.toolbar.btn_compare;
+        let x = (compare.left + compare.right) * 0.5;
+        let y = (compare.top + compare.bottom) * 0.5;
+        assert_eq!(hit_test(&layout, &vm, x, y), Some(HitTarget::ToggleCompare));
+
+        state.dispatch(core_state::Action::Compare(core_state::CompareAction::Open));
+        let vm = state.view_model();
+        let layout = compute_window_layout(1360.0, 840.0, &vm);
+        let sheet = crate::compare_layout::compute_compare_sheet_layout(
+            1360.0,
+            840.0,
+            layout.toolbar.bounds.bottom,
+            layout.status_bar.bounds.top,
+            &vm,
+        )
+        .ok_or_else(|| std::io::Error::other("compare sheet layout was missing"))?;
+        let center = |rect: RectF| {
+            (
+                (rect.left + rect.right) * 0.5,
+                (rect.top + rect.bottom) * 0.5,
+            )
+        };
+        let (x, y) = center(sheet.close);
+        assert_eq!(
+            hit_test(&layout, &vm, x, y),
+            Some(HitTarget::Compare(CompareHit::Close))
+        );
+        let (x, y) = center(sheet.swap);
+        assert_eq!(
+            hit_test(&layout, &vm, x, y),
+            Some(HitTarget::Compare(CompareHit::Swap))
+        );
+        let (x, y) = center(sheet.scan);
+        assert_eq!(
+            hit_test(&layout, &vm, x, y),
+            Some(HitTarget::Compare(CompareHit::Scan))
+        );
+        let (x, y) = center(sheet.filter_toggle);
+        assert_eq!(
+            hit_test(&layout, &vm, x, y),
+            Some(HitTarget::Compare(CompareHit::ToggleUnmatched))
+        );
+        let (category, rect) = &sheet.category_tabs[1];
+        let (x, y) = center(*rect);
+        assert_eq!(
+            hit_test(&layout, &vm, x, y),
+            Some(HitTarget::Compare(CompareHit::Category(*category)))
+        );
+        let (x, y) = center(sheet.plan_button);
+        assert_eq!(
+            hit_test(&layout, &vm, x, y),
+            Some(HitTarget::Compare(CompareHit::PlanStart))
+        );
+        assert!(!sheet.rows.iter().any(|(_, rect)| rect.contains(x, y)));
+        Ok(())
+    }
+
+    #[test]
+    fn assistant_entry_settings_and_tab_controls_are_hittable(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (mut state, _) = AppState::new(
+            VfsPath::from_raw("C:/Left"),
+            VfsPath::from_raw("C:/Right"),
+            None,
+        );
+        let vm = state.view_model();
+        let layout = compute_window_layout(1360.0, 840.0, &vm);
+        let button = layout.toolbar.btn_assistant;
+        let (x, y) = (
+            (button.left + button.right) * 0.5,
+            (button.top + button.bottom) * 0.5,
+        );
+        assert_eq!(
+            hit_test(&layout, &vm, x, y),
+            Some(HitTarget::ToggleAssistant)
+        );
+
+        state.dispatch(core_state::Action::Assistant(
+            core_state::AssistantAction::Open,
+        ));
+        let vm = state.view_model();
+        let sheet = crate::assistant_layout::compute_assistant_sheet_layout(420.0, 0.0, 700.0, &vm)
+            .ok_or_else(|| std::io::Error::other("assistant sheet layout was missing"))?;
+        let center = |rect: RectF| {
+            (
+                (rect.left + rect.right) * 0.5,
+                (rect.top + rect.bottom) * 0.5,
+            )
+        };
+        let (x, y) = center(sheet.toggle_check);
+        assert_eq!(
+            crate::assistant_layout::assistant_window_hit_test(420.0, 700.0, &vm, x, y),
+            Some(crate::assistant_layout::AssistantHit::ToggleEnabled)
+        );
+        state.dispatch(core_state::Action::Assistant(
+            core_state::AssistantAction::SetEnabled(true),
+        ));
+        let vm = state.view_model();
+        let sheet = crate::assistant_layout::compute_assistant_sheet_layout(420.0, 0.0, 700.0, &vm)
+            .ok_or_else(|| std::io::Error::other("assistant sheet layout was missing"))?;
+        let (tab, rect) = &sheet.tabs[1];
+        let (x, y) = center(*rect);
+        assert_eq!(
+            crate::assistant_layout::assistant_window_hit_test(420.0, 700.0, &vm, x, y),
+            Some(crate::assistant_layout::AssistantHit::Tab(*tab))
+        );
+        let (x, y) = center(sheet.enumerate);
+        assert_eq!(
+            crate::assistant_layout::assistant_window_hit_test(420.0, 700.0, &vm, x, y),
+            Some(crate::assistant_layout::AssistantHit::EnumerateDialogs)
+        );
+        let (x, y) = center(sheet.load_recent);
+        assert_eq!(
+            crate::assistant_layout::assistant_window_hit_test(420.0, 700.0, &vm, x, y),
+            Some(crate::assistant_layout::AssistantHit::LoadRecent)
+        );
+        // The main-window hit-test must not route to the assistant sheet anymore.
+        let layout = compute_window_layout(1360.0, 840.0, &vm);
+        assert_ne!(
+            hit_test(&layout, &vm, x, y),
+            Some(HitTarget::Assistant(
+                crate::assistant_layout::AssistantHit::LoadRecent
+            ))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn compact_compare_layout_keeps_all_eight_page_rows_visible(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (mut state, _) = AppState::new(
+            VfsPath::from_raw("C:/Left"),
+            VfsPath::from_raw("C:/Right"),
+            None,
+        );
+        state.dispatch(core_state::Action::Compare(core_state::CompareAction::Open));
+        state.dispatch(core_state::Action::Compare(
+            core_state::CompareAction::StartScan,
+        ));
+        let token = state
+            .compare()
+            .map(|ui| ui.scan_token)
+            .ok_or_else(|| std::io::Error::other("no compare"))?;
+        let rows = (0..10)
+            .map(|index| core_state::CompareRowView {
+                path: format!("/missing{index}"),
+                category: core_state::CompareCategory::Missing,
+                target: None,
+                other_matches: Vec::new(),
+                other_match_count: 0,
+                unknown: None,
+                same_identity: false,
+            })
+            .collect();
+        state.dispatch(core_state::Action::Compare(
+            core_state::CompareAction::ScanReady {
+                token,
+                result: core_state::CompareResultView {
+                    rows,
+                    counts: core_state::CompareCounts {
+                        total: 10,
+                        missing: 10,
+                        ..Default::default()
+                    },
+                    shared_targets: Vec::new(),
+                },
+            },
+        ));
+        let vm = state.view_model();
+        let layout = compute_window_layout(920.0, 560.0, &vm);
+        let sheet = crate::compare_layout::compute_compare_sheet_layout(
+            920.0,
+            560.0,
+            layout.toolbar.bounds.bottom,
+            layout.status_bar.bounds.top,
+            &vm,
+        )
+        .ok_or_else(|| std::io::Error::other("compare sheet layout was missing"))?;
+        assert_eq!(sheet.rows.len(), 8);
+        if let Some((_, row)) = sheet.rows.last() {
+            assert!(row.bottom <= sheet.list.bottom + 0.5);
+            assert!(row.height() >= 10.0);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn compact_assistant_layout_keeps_actions_inside_body() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let (mut state, _) = AppState::new(
+            VfsPath::from_raw("C:/Left"),
+            VfsPath::from_raw("C:/Right"),
+            None,
+        );
+        state.dispatch(core_state::Action::Assistant(
+            core_state::AssistantAction::Open,
+        ));
+        state.dispatch(core_state::Action::Assistant(
+            core_state::AssistantAction::SetEnabled(true),
+        ));
+        let vm = state.view_model();
+        let layout = compute_window_layout(920.0, 560.0, &vm);
+        let sheet = crate::assistant_layout::compute_assistant_sheet_layout(
+            920.0,
+            layout.toolbar.bounds.bottom,
+            layout.status_bar.bounds.top,
+            &vm,
+        )
+        .ok_or_else(|| std::io::Error::other("assistant sheet layout was missing"))?;
+        assert!(sheet.enumerate.bottom <= sheet.body.bottom + 0.5);
+        assert!(sheet.add_staged.bottom <= sheet.body.bottom + 0.5);
+        assert!(sheet.load_recent.bottom <= sheet.body.bottom + 0.5);
+        Ok(())
     }
 }
