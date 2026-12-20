@@ -1,5 +1,9 @@
 # Native branch verification ledger
 
+## Dialog assistant + compare / merge (2026-12-19, pending Windows verification)
+
+The assistant now has its own Win32 window and renderer. Host tests on macOS passed (152 passed, 2 ignored). Cross-target checks include all Windows MSVC targets and an x64 GNU/LLVM release build. Windows runtime, UI Automation and visual checks remain pending. See [the checklist](docs/acceptance/DIALOG_ASSISTANT_AND_COMPARE.md).
+
 ## Alpha.4 verification
 
 The Windows workspace passed 136 tests with two opt-in stress tests skipped. The graph layout tests include 100,000 synthetic records. The F1 virtual practice session and Windows stage-all dialog were exercised in isolated folders. The recorded restore and undo matched 1,000 and 300 file names and SHA-256 hashes respectively. No macOS File History UI is included. Earlier milestone notes below describe intermediate builds. Raw local logs and desktop captures are omitted for privacy.

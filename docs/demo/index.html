@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<title>FolioTrail · Folder check</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#142f35;--sub:#465e62;--line:#d5dedb;--green:#086658;--paper:#f5f6f1;--mono:ui-monospace,Consolas,monospace}
+body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.5 system-ui,"Microsoft YaHei",sans-serif}
+main,header,footer{width:min(1110px,92%);margin:auto}
+header,nav,.row,footer{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{height:78px;border-bottom:1px solid var(--line)}
+.logo{display:flex;align-items:center;gap:10px;font-size:23px;font-weight:780;letter-spacing:-.8px}
+button,a{font:inherit;color:inherit;cursor:pointer;text-underline-offset:4px}
+button,.cta{font-size:14px;font-weight:630;line-height:1.4;border-radius:9px;padding:10px 15px;text-decoration:none;border:1px solid var(--line);background:white}
+button:hover,a:hover{filter:brightness(.94);text-decoration:underline}
+:focus-visible{outline:3px solid #2b69cf;outline-offset:3px}
+.cta,button.active{color:white;background:var(--ink);border-color:var(--ink)}
+h1{font-size:clamp(32px,4.1vw,58px);letter-spacing:-.045em;line-height:1.12;margin:12px 0}
+h2{font-size:20px;letter-spacing:-.03em;margin:0}
+p{margin:6px 0;color:var(--sub)}
+.intro{padding:32px 0 24px}
+.tag{font:650 12px var(--mono);color:var(--green);letter-spacing:.09em;text-transform:uppercase}
+#pick{display:flex;gap:10px;flex-wrap:wrap;margin:16px 0 4px}
+[hidden]{display:none!important}
+#status{white-space:pre-line;font-size:14px}
+.panel{background:white;border-radius:19px;border:1px solid var(--line);padding:25px;box-shadow:0 4px 10px #14323805}
+.summary{display:grid;grid-template-columns:1fr 2.25fr;gap:32px;align-items:center}
+#score{font-size:68px;line-height:1.15;font-weight:760;letter-spacing:-.065em;margin:6px 0}
+#score small{font-size:24px;letter-spacing:-.03em;color:var(--sub);font-weight:500}
+#note{font-size:15px}
+canvas{display:block;width:100%;height:145px}
+#legend{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:15px}
+#legend button{display:flex;align-items:center;justify-content:flex-start;text-align:left;gap:7px;padding:9px;font-weight:500;font-size:13px}
+#legend b{font:700 16px var(--mono)}
+#legend i,.dot{display:inline-block;width:10px;height:10px;border-radius:3px;background:var(--c);flex:none}
+#legend button[aria-pressed=true]{border-color:var(--ink);box-shadow:0 0 0 1px var(--ink)}
+#tools{margin:24px 0 12px;flex-wrap:wrap}
+nav{gap:8px}
+#tools nav{flex-wrap:wrap}
+#tools button{padding:7px 12px}
+#table{padding:0;overflow:hidden}
+.entry{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(135px,.52fr);align-items:center;gap:14px;padding:12px 22px;border-bottom:1px solid #e5ece9;font:14px/1.5 var(--mono)}
+.entry span{overflow-wrap:anywhere;unicode-bidi:isolate;white-space:pre-wrap}
+.entry span:last-child{font:600 13px system-ui;display:flex;align-items:center;gap:8px}
+.head{background:#eff2ef;color:var(--sub);font:600 13px system-ui}
+#page{padding:12px 20px;font-size:13px;color:var(--sub)}
+button:disabled{opacity:.45;cursor:default}
+details{margin:22px 0;color:var(--sub);font-size:14px}
+summary{cursor:pointer;font-weight:650}
+footer{border-top:1px solid var(--line);padding:18px 0 36px;font-size:14px;flex-wrap:wrap}
+@media(max-width:900px){.summary{grid-template-columns:1fr;gap:16px}#score{font-size:48px}#legend{grid-template-columns:1fr 1fr}.panel{padding:16px}header{height:65px}.intro{padding:20px 0}.entry{padding:10px;gap:6px;font-size:12px;grid-template-columns:1fr 1fr}.entry span:last-child{grid-column:1/-1}.head span:last-child{display:none}nav button,.cta{padding:8px 10px;font-size:13px}.logo{font-size:19px}canvas{height:120px}}
+@media(max-width:420px){.logo{gap:6px;font-size:17px}.logo svg{width:25px}header nav{gap:4px}header button,header a.cta{font-size:12px;padding:7px}#legend button{font-size:12px;padding:7px;gap:5px}#legend b{font-size:14px}#tools button{padding:7px 9px}#page{padding:10px}#page button{padding:7px}}
+</style>
+<header><div class="logo"><svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#142f35"/><path d="M6 8H14L17 11H26V24H6Z" fill="#74d6ac"/><path d="M6 15H26V24H6Z" fill="#effff7"/></svg>FolioTrail</div><nav><button id="lang"></button><a class="cta" id="git" href="https://github.com/ayanamilmy/foliotrail" rel="noopener noreferrer" target="_blank">☆ GitHub ↗</a></nav></header>
+<main>
+<section class="intro">
+<div class="tag" id="tag"></div><h1 id="title"></h1><p id="lead"></p>
+<div id="pick"><button id="start" class="active"></button><button id="reset"></button><button id="left" hidden></button><button id="right" hidden></button><button id="run" hidden></button></div>
+<p id="status" role="status"></p>
+</section>
+<input type="file" multiple webkitdirectory id="a" hidden><input type="file" multiple webkitdirectory id="b" hidden>
+<div id="results">
+<section class="panel summary">
+<div><div id="metric" class="tag"></div><div id="score"></div><p id="note"></p></div>
+<div><canvas id="map" role="img"></canvas><div id="legend"></div></div>
+</section>
+<div class="row" id="tools"><h2 id="heading"></h2><nav><button id="review"></button><button id="all"></button><button id="share"></button></nav></div>
+<div id="table" class="panel">
+<div class="entry head"><span id="source"></span><span id="target"></span><span id="reason"></span></div>
+<div id="rows"></div>
+<div id="page" class="row"><span id="range"></span><nav><button id="prev">←</button><button id="next">→</button></nav></div>
+</div>
+</div>
+<details id="limits"><summary id="how"></summary><p id="method"></p><p id="safety"></p></details>
+</main>
+<footer><span id="foot"></span><a href="https://github.com/ayanamilmy/foliotrail/releases" target="_blank" rel="noopener noreferrer" id="desktop"></a></footer>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+let zh=location.hash==='#zh'||(location.hash!=='#en'&&navigator.language.startsWith('zh'));
+const T=(cn,en)=>zh?cn:en;
+const colors=['#268474','#7397d9','#e99b31','#c54644'];
+const labels=()=>zh?['原位相同','改名或移位','同名有变','未找到']:['Same path','Moved','Changed','Missing'];
+const limit=2000, cap=512*1024*1024, maxFile=32*1024*1024;
+const fmt=n=>n.toLocaleString('en-US');
+let files=[[],[]], local=false, busy=false, generation=0, filter=4, page=0, result=[], countB=1000;
+const sample=()=>Array.from({length:1000},(_,i)=>{
+ const id=String(i+1).padStart(4,'0'), p='report-'+id+'.txt';
+ return [p,i<600?0:i<980?1:i<990?2:3,i<600?p:i<980?'rearranged/new-'+id+'.txt':i<990?p:null];
+});
+function classify(a,b){
+ const paths=new Map(b), hashes=new Map();
+ for(const [p,h] of b) if(!hashes.has(h))hashes.set(h,p);
+ return a.map(([p,h])=>paths.has(p)?[p,paths.get(p)===h?0:2,p]:hashes.has(h)?[p,1,hashes.get(h)]:[p,3,null]);
+}
+function counts(){const c=[0,0,0,0];for(const r of result)c[r[1]]++;return c}
+function draw(){
+ if(!result.length)return;
+ const canvas=$('map'), scale=window.devicePixelRatio||1;
+ const w=canvas.clientWidth,h=canvas.clientHeight;
+ if(!w)return;
+ canvas.width=w*scale;canvas.height=h*scale;
+ const ctx=canvas.getContext('2d');ctx.scale(scale,scale);
+ const n=result.length,cols=n===1000?(w>500?100:50):Math.min(n,Math.ceil(Math.sqrt(n*w/h))),lines=Math.ceil(n/cols);
+ const dx=w/cols,dy=h/lines,g=Math.min(1.5,dx/4,dy/4);
+ result.forEach(([,k],i)=>{
+ ctx.fillStyle=colors[k];ctx.globalAlpha=matches(k)?1:.55;
+ ctx.fillRect(i%cols*dx,Math.floor(i/cols)*dy,dx-g,dy-g);
+ });
+}
+function matches(k){return filter===5||filter===4&&k>=2||filter===k}
+function text(id,s){$(id).textContent=s}
+function render(){
+ document.documentElement.lang=zh?'zh-CN':'en';
+ text('git',T('☆ GitHub ↗','☆ GitHub ↗'));text('lang',zh?'English':'中文');
+ text('tag',local?T('本机对比 · 只读','Local comparison · Read only'):T('互动样本 · 文件夹核对','Interactive sample · Folder check'));
+ text('title',local?T('左边的文件，右边都有吗？','What made it to the other folder?'):T('两边都是 1,000 个文件，备份齐了吗？','1,000 files on each side. All backed up?'));
+ document.title=$('title').textContent+' · FolioTrail';
+ text('lead',local?T('请选择两个不同的小文件夹。浏览器可能显示“上传”提示，页面只在本机读取。每边最多 2,000 个文件，合计 512 MiB，单文件 32 MiB。','Choose two small folders. Your browser may say “Upload”. This page reads locally only. Up to 2,000 files per side, 512 MiB combined, 32 MiB per file.'):T('按内容核对才发现，380 个文件换了位置，另有 20 个需要你确认。点击色块下的分类查看路径。','A content check found 380 files under new paths and 20 that need review. Pick a category to inspect the paths.'));
+ $('start').hidden=local;$('reset').hidden=!local;
+ text('start',T('试试我的文件夹 →','Check my folders →'));
+ text('reset',T('清空并返回样本','Clear & return to sample'));
+ ['left','right','run'].forEach(id=>$(id).hidden=!local);
+ ['left','right'].forEach((id,i)=>{text(id,(i?T('右侧','Right'):T('左侧','Left'))+' · '+(files[i].length?fmt(files[i].length):T('选择文件夹','Choose folder')));$(id).disabled=busy});
+ text('run',busy?T('读取中…','Reading…'):T('开始核对','Compare'));$('run').disabled=busy||!files.every(f=>f.length);
+ text('how',T('结果怎么看？哪些情况无法判断？','How does this work? What can it miss?'));
+ text('method',T('示例复现 Windows 版 trail compare 的 1,000 条结果。右边另有 10 个无关文件。自选文件夹时，浏览器对可见文件逐个计算 SHA-256，区分路径大小写。同一路径内容不同时优先列为有变，即使别处有副本。路径不同只展示首个内容匹配。','The sample reproduces 1,000 Windows trail compare rows. The right side also has 10 unrelated files. For local folders, the browser hashes visible files with SHA-256 and compares case-sensitive paths. A changed file at the same path takes priority over copies elsewhere. Only the first alternate match is shown.'));
+ text('safety',T('这里只检查左侧文件在右侧的内容匹配情况。浏览器可能跳过隐藏文件，无法辨别硬链接、同一目录或独立副本，不检查空目录和元数据。多个文件可匹配同一份内容。选云盘文件可能触发系统下载。请勿据此删除原件。','This checks left-to-right content only. Browsers can omit hidden files and cannot verify hard links, folder identity or independent copies. Empty folders and metadata are excluded. Multiple files can match one copy. Cloud placeholders may download. Never delete originals based on these results.'));
+ text('foot',T('开源 · MIT · 无上传，无统计','Open source · MIT · No uploads or analytics'));
+ text('desktop',T('查看桌面版发布记录 ↗','Desktop releases ↗'));
+ $('results').hidden=!result.length;
+ if(!result.length)return;
+ const c=counts(),review=c[2]+c[3];
+ text('metric',T('需要确认','Needs review'));
+ text('score',fmt(review));const small=document.createElement('small');small.textContent=' / '+fmt(result.length);$('score').append(small);
+ text('note',T(c[2]+' 个同路径内容不同，'+c[3]+' 个找不到相同内容。',c[2]+' changed at the same path. '+c[3]+' had no content match.'));
+ text('heading',T('逐项核对','File evidence'));
+ text('source',T('左侧 · ','Left · ')+fmt(result.length));text('target',T('右侧 · ','Right · ')+fmt(countB));text('reason',T('结果','Result'));
+ text('review',T('待确认 ','Review ')+review);text('all',T('全部','All'));text('share',T('复制统计','Copy counts'));
+ text('prev',T('← 上页','← Prev'));text('next',T('下页 →','Next →'));
+ $('legend').replaceChildren();
+ labels().forEach((s,k)=>{const b=document.createElement('button');b.style.setProperty('--c',colors[k]);b.innerHTML='<i></i><b>'+fmt(c[k])+'</b>'+s;b.onclick=()=>pick(k);$('legend').append(b)});
+ $('map').setAttribute('aria-label',labels().map((s,i)=>s+' '+c[i]).join(', '));
+ list();
+}
+function pick(k){filter=k;page=0;list()}
+function list(){
+ [...$('legend').children,$('review'),$('all')].forEach((b,i)=>{b.setAttribute('aria-pressed',i===filter);b.classList.toggle('active',i>=4&&i===filter)});
+ const rows=result.filter(r=>matches(r[1])),start=page*8;
+ $('rows').replaceChildren();
+ for(const [a,k,b] of rows.slice(start,start+8)){
+ const row=document.createElement('div');row.className='entry';
+ for(const s of [a,b??'—',labels()[k]]){const el=document.createElement('span');el.textContent=s;row.append(el)}
+ const dot=document.createElement('i');dot.className='dot';dot.style.setProperty('--c',colors[k]);row.lastChild.prepend(dot);$('rows').append(row)
+ }
+ text('range',rows.length?(start+1)+'–'+Math.min(start+8,rows.length)+' / '+fmt(rows.length):T('此类没有文件','No files in this category'));
+ $('prev').disabled=!page;$('next').disabled=start+8>=rows.length;draw();
+}
+function reset(isLocal){
+ generation++;busy=false;local=isLocal;result=local?[]:sample();countB=1000;filter=4;page=0;
+ files=[[],[]];$('a').value=$('b').value='';text('status','');$('limits').open=local;render()
+}
+function invalid(){
+ const all=files.flat();
+ return files.some(f=>f.length>limit)||all.some(f=>!f.webkitRelativePath||f.size>maxFile)||all.reduce((n,f)=>n+f.size,0)>cap
+}
+async function run(){
+ if(busy||!files.every(f=>f.length)||invalid())return;
+ const token=++generation,total=files[0].length+files[1].length;
+ let done=0;busy=true;result=[];render();
+ try{
+ const data=[];
+ for(const side of files){
+ const group=[];
+ for(const f of side){
+ if(token!==generation)return;
+ const digest=await crypto.subtle.digest('SHA-256',await f.arrayBuffer());
+ if(token!==generation)return;
+ const hex=Array.from(new Uint8Array(digest),v=>v.toString(16).padStart(2,'0')).join('');
+ group.push([f.webkitRelativePath.split('/').slice(1).join('/'),hex]);
+ if(++done%20===0||done===total)text('status',done+' / '+total);
+ }
+ data.push(group)
+ }
+ result=classify(...data);countB=data[1].length;page=0;filter=result.some(r=>r[1]>=2)?4:5;
+ text('status',T('已完成。相同内容无法证明有独立备份，请保留原件。','Complete. Matching bytes cannot prove independent backups. Keep the originals.'));
+ }catch{if(token===generation)text('status',T('读取失败，已放弃整次结果。请在新版浏览器中重新选择本地文件夹。','Read failed. All results discarded. Retry with local folders in a current browser.'))}
+ finally{if(token===generation){busy=false;render()}}
+}
+$('start').onclick=()=>{reset(true);if(!('webkitdirectory' in $('a'))||!globalThis.crypto?.subtle)text('status',T('请改用支持文件夹选择和 SHA-256 的桌面浏览器。','Use a desktop browser with folder selection and SHA-256 support.'))};
+$('reset').onclick=()=>reset(false);
+['a','b'].forEach((id,i)=>{
+ $(i?'right':'left').onclick=()=>$(id).click();
+ $(id).onchange=()=>{if(!local||busy)return;files[i]=Array.from($(id).files);result=[];
+ const bad=invalid();if(bad){files[i]=[];$(id).value=''}
+ text('status',bad?T('超出限制或无法获得相对路径，请选择更小的本地文件夹。','Limit exceeded or paths unavailable. Choose a smaller local folder.'):files[i].length?'':T('未读取到文件。','No files found.'));render()}
+});
+$('run').onclick=run;
+$('lang').onclick=()=>{zh=!zh;location.hash=zh?'zh':'en';if(!busy)text('status','');render()};
+$('review').onclick=()=>pick(4);$('all').onclick=()=>pick(5);
+$('next').onclick=()=>{page++;list()};$('prev').onclick=()=>{page--;list()};
+$('share').onclick=async()=>{
+ const c=counts(),msg='FolioTrail · '+(local?T('本机核对','Local check'):T('样本','Sample'))+' · '+fmt(result.length)+' → '+fmt(countB)+' · '+labels().map((s,i)=>s+' '+c[i]).join(' · ');
+ const token=generation;
+ try{await navigator.clipboard.writeText(msg);if(token===generation)text('status',T('已复制统计，不含文件名。','Counts copied without filenames.'))}catch{if(token===generation)text('status',msg)}
+};
+window.addEventListener('resize',draw);reset(false);
+</script>
+</html>

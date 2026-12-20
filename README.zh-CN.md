@@ -1,12 +1,24 @@
 <div align="center">
 
-<img src="docs/assets/logo.png" alt="FolioTrail Logo" width="112" height="112" />
+# FolioTrail
 
-# FolioTrail 2.0 · Alpha
+**两边各 1,000 个文件，连总大小都一样。备份齐了吗？**
 
-双栏文件管理器，分别使用 Swift/AppKit 和 Win32/Direct2D，共享 Rust 核心。
+[English](README.md) · [下载离线样本](docs/demo/FolioTrail-Demo.zip?raw=1) · [桌面测试版](https://github.com/ayanamilmy/foliotrail/releases)
 
-[English](README.md) · [下载测试版](https://github.com/ayanamilmy/foliotrail/releases) · [Acceptance](ACCEPTANCE.md)
+![样本核对动画，600 个原位相同，380 个改了路径，10 个内容不同，10 个找不到](docs/assets/Folder-check-ZH.gif)
+
+</div>
+
+FolioTrail 是一款用 Rust 构建的开源双栏文件管理器。这组样本的两边各有 19,000 字节。按内容核对后，380 个改过名字的文件找到了，**10 个同路径文件内容变了，另有 10 个没有匹配**。备份里多出的 10 个无关文件，刚好补齐了数量。
+
+**先试一下，不用安装。** 解压[离线样本](docs/demo/FolioTrail-Demo.zip?raw=1)，用桌面浏览器打开 `index.html`。点击「改名或移位」查看去向，或选择压缩包里的 `old` 和 `backup` 重新核对。[查看复现步骤和限制](docs/demo/README.md)。网页只读，内容匹配无法证明有独立备份，请保留原件。
+
+Windows 开发版新增双栏核对、合并到新目录和独立文件对话框助手。[验收进度](docs/acceptance/DIALOG_ASSISTANT_AND_COMPARE.md) · [功能清单](ACCEPTANCE.md)。已发布版本的功能以发布说明为准。
+
+[看 15 秒实录](docs/assets/FolioTrail-Assistant-15s.mp4) · 连接「打开」框后，填入剪贴板图片从 4 次点击减到 1 次。最后由你确认打开。
+
+<div align="center">
 
 **删掉 700 个文件，覆盖剩下 300 个。全部恢复，再撤销这次恢复。**
 

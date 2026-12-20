@@ -1,12 +1,24 @@
 <div align="center">
 
-<img src="docs/assets/logo.png" alt="FolioTrail Logo" width="112" height="112" />
+# FolioTrail
 
-# FolioTrail 2.0 · Alpha
+**1,000 files on each side. Exactly the same byte count. Is the backup complete?**
 
-A dual-pane file manager with a shared Rust core, Swift/AppKit on Mac and Win32/Direct2D on Windows.
+[简体中文](README.zh-CN.md) · [Download the offline demo](docs/demo/FolioTrail-Demo.zip?raw=1) · [Desktop releases](https://github.com/ayanamilmy/foliotrail/releases)
 
-[简体中文](README.zh-CN.md) · [Download alpha builds](https://github.com/ayanamilmy/foliotrail/releases) · [Acceptance](ACCEPTANCE.md)
+![Sample comparison showing 600 same paths, 380 moves, 10 changed files and 10 missing files](docs/assets/Folder-check-EN.gif)
+
+</div>
+
+FolioTrail is an open-source dual-pane file manager built in Rust. In this sample both folders contain 19,000 bytes. Checking content finds 380 renamed files, **10 changed files and 10 missing originals**. Ten unrelated files made the totals match.
+
+**Try it without installing anything.** Extract the [offline demo](docs/demo/FolioTrail-Demo.zip?raw=1) and open `index.html` in a desktop browser. Click **Moved** to see where files went, or select the included `old` and `backup` folders to recompute. [Reproduction steps and limits](docs/demo/README.md). The page is read-only. Matching bytes cannot prove an independent backup. Keep the originals.
+
+The Windows development build adds folder comparison, merging into a new directory and a floating file-dialog assistant. [Verification log](docs/acceptance/DIALOG_ASSISTANT_AND_COMPARE.md) · [Feature status](ACCEPTANCE.md). See release notes for features in published builds.
+
+[Watch the 15-second demo](docs/assets/FolioTrail-Assistant-15s.mp4) · After connecting an Open dialog, fill a clipboard image in one click instead of four. You confirm Open.
+
+<div align="center">
 
 **700 deleted. 300 overwritten. Restore all 1,000 files, then undo the restore.**
 

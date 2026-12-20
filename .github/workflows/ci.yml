@@ -30,6 +30,9 @@ jobs:
         run: |
           cargo build -p app-win -p shell-host-win -p elev-worker-win
           python tests/torture/gui_windows.py target/debug/app-win.exe
+      - name: Check two separate windows and assistant frame presentation
+        timeout-minutes: 2
+        run: python tests/torture/assistant_windows.py target/debug/app-win.exe
 
   linux:
     runs-on: ubuntu-latest
@@ -40,6 +43,13 @@ jobs:
         run: >
           cargo test -p core-model -p core-state -p ui-tokens -p core-vfs
           -p core-ops -p core-watch -p core-index -p core-media -p core-plugin
+
+      - name: Compare the offline sample with the Rust CLI
+        run: |
+          python3 tests/torture/folder_demo.py --create target/folder-sample
+          cargo run --locked --quiet -p core-ops --bin trail -- compare "$PWD/target/folder-sample/old" "$PWD/target/folder-sample/backup" > target/report.json
+          node tests/torture/folder_demo.mjs target/folder-sample target/report.json
+          python3 tests/torture/folder_demo.py --check-pack docs/demo/FolioTrail-Demo.zip
 
   macos:
     name: macOS (Rust Core + ffi-mac C-ABI + Swift AppKit Shell)
