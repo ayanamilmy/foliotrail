@@ -19,7 +19,7 @@ dependencies = [
 
 [[package]]
 name = "app-win"
-version = "2.0.0-alpha.4"
+version = "2.0.0-alpha.5"
 dependencies = [
  "core-git",
  "core-history",
@@ -131,7 +131,7 @@ checksum = "3d7b894f5411737b7867f4827955924d7c254fc9f4d91a6aad6b097804b1018b"
 
 [[package]]
 name = "core-git"
-version = "2.0.0-alpha.4"
+version = "2.0.0-alpha.5"
 dependencies = [
  "flate2",
  "tempfile",
@@ -140,7 +140,7 @@ dependencies = [
 
 [[package]]
 name = "core-history"
-version = "2.0.0-alpha.4"
+version = "2.0.0-alpha.5"
 dependencies = [
  "os-win",
  "redb",
@@ -156,7 +156,7 @@ dependencies = [
 
 [[package]]
 name = "core-index"
-version = "2.0.0-alpha.4"
+version = "2.0.0-alpha.5"
 dependencies = [
  "core-model",
  "core-ops",
@@ -169,7 +169,7 @@ dependencies = [
 
 [[package]]
 name = "core-media"
-version = "2.0.0-alpha.4"
+version = "2.0.0-alpha.5"
 dependencies = [
  "core-model",
  "image",
@@ -181,7 +181,7 @@ dependencies = [
 
 [[package]]
 name = "core-model"
-version = "2.0.0-alpha.4"
+version = "2.0.0-alpha.5"
 dependencies = [
  "bitflags 2.13.2",
  "serde",
@@ -189,7 +189,7 @@ dependencies = [
 
 [[package]]
 name = "core-ops"
-version = "2.0.0-alpha.4"
+version = "2.0.0-alpha.5"
 dependencies = [
  "core-model",
  "core-vfs",
@@ -212,7 +212,7 @@ dependencies = [
 
 [[package]]
 name = "core-plugin"
-version = "2.0.0-alpha.4"
+version = "2.0.0-alpha.5"
 dependencies = [
  "thiserror",
  "wasmi",
@@ -221,7 +221,7 @@ dependencies = [
 
 [[package]]
 name = "core-state"
-version = "2.0.0-alpha.4"
+version = "2.0.0-alpha.5"
 dependencies = [
  "core-model",
  "ui-tokens",
@@ -229,7 +229,7 @@ dependencies = [
 
 [[package]]
 name = "core-vfs"
-version = "2.0.0-alpha.4"
+version = "2.0.0-alpha.5"
 dependencies = [
  "core-model",
  "flate2",
@@ -245,7 +245,7 @@ dependencies = [
 
 [[package]]
 name = "core-watch"
-version = "2.0.0-alpha.4"
+version = "2.0.0-alpha.5"
 dependencies = [
  "core-model",
  "notify",
@@ -317,7 +317,7 @@ checksum = "117240f60069e65410b3ae1bb213295bd828f707b5bec6596a1afc8793ce0cbc"
 
 [[package]]
 name = "elev-worker-win"
-version = "2.0.0-alpha.4"
+version = "2.0.0-alpha.5"
 dependencies = [
  "os-win",
 ]
@@ -355,7 +355,7 @@ dependencies = [
 
 [[package]]
 name = "ffi-mac"
-version = "2.0.0-alpha.4"
+version = "2.0.0-alpha.5"
 dependencies = [
  "core-index",
  "core-model",
@@ -768,7 +768,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "os-win"
-version = "2.0.0-alpha.4"
+version = "2.0.0-alpha.5"
 dependencies = [
  "core-model",
  "serde",
@@ -967,7 +967,7 @@ dependencies = [
 
 [[package]]
 name = "shell-host-win"
-version = "2.0.0-alpha.4"
+version = "2.0.0-alpha.5"
 dependencies = [
  "core-media",
  "core-model",
@@ -1145,7 +1145,7 @@ dependencies = [
 
 [[package]]
 name = "torture-suite"
-version = "2.0.0-alpha.4"
+version = "2.0.0-alpha.5"
 dependencies = [
  "core-index",
  "core-media",
@@ -1229,7 +1229,7 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
 name = "ui-gallery"
-version = "2.0.0-alpha.4"
+version = "2.0.0-alpha.5"
 dependencies = [
  "app-win",
  "core-history",
@@ -1245,7 +1245,7 @@ dependencies = [
 
 [[package]]
 name = "ui-tokens"
-version = "2.0.0-alpha.4"
+version = "2.0.0-alpha.5"
 
 [[package]]
 name = "unicode-ident"

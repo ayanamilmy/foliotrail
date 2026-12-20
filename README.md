@@ -14,9 +14,9 @@ FolioTrail is an open-source dual-pane file manager built in Rust. In this sampl
 
 **Try it without installing anything.** Extract the [offline demo](docs/demo/FolioTrail-Demo.zip?raw=1) and open `index.html` in a desktop browser. Click **Moved** to see where files went, or select the included `old` and `backup` folders to recompute. [Reproduction steps and limits](docs/demo/README.md). The page is read-only. Matching bytes cannot prove an independent backup. Keep the originals.
 
-The Windows development build adds folder comparison, merging into a new directory and a floating file-dialog assistant. [Verification log](docs/acceptance/DIALOG_ASSISTANT_AND_COMPARE.md) · [Feature status](ACCEPTANCE.md). See release notes for features in published builds.
+Windows alpha.5 adds folder comparison, merging into a new directory and a floating file-dialog assistant. [Verification log](docs/acceptance/DIALOG_ASSISTANT_AND_COMPARE.md) · [Feature status](ACCEPTANCE.md). See release notes for features in published builds.
 
-[Watch the 15-second demo](docs/assets/FolioTrail-Assistant-15s.mp4) · After connecting an Open dialog, fill a clipboard image in one click instead of four. You confirm Open.
+[Watch the 15-second demo](docs/assets/FolioTrail-Assistant-15s.mp4?raw=1) · After connecting an Open dialog, fill a clipboard image in one click instead of four. You confirm Open.
 
 <div align="center">
 
@@ -65,7 +65,7 @@ The history store lives under `%LOCALAPPDATA%\FolioTrail\history\` and never wri
 
 ## Quick start
 
-Download a ZIP and the matching .sha256 from [Releases](https://github.com/ayanamilmy/foliotrail/releases/tag/v2.0.0-alpha.4). Compare the digest and try disposable files first. A matching checksum only verifies consistency.
+Download a ZIP and the matching .sha256 from [Releases](https://github.com/ayanamilmy/foliotrail/releases/tag/v2.0.0-alpha.5). Compare the digest and try disposable files first. A matching checksum only verifies consistency.
 
 - Windows 11 x64 — extract the whole Windows ZIP. Keep both helpers beside FolioTrail.exe and run it.
 - macOS 14+ — the prebuilt archive targets Apple Silicon. Unzip and drag FolioTrail.app into Applications. If blocked, check the provenance and signature or build from source.

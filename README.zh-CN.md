@@ -14,9 +14,9 @@ FolioTrail 是一款用 Rust 构建的开源双栏文件管理器。这组样本
 
 **先试一下，不用安装。** 解压[离线样本](docs/demo/FolioTrail-Demo.zip?raw=1)，用桌面浏览器打开 `index.html`。点击「改名或移位」查看去向，或选择压缩包里的 `old` 和 `backup` 重新核对。[查看复现步骤和限制](docs/demo/README.md)。网页只读，内容匹配无法证明有独立备份，请保留原件。
 
-Windows 开发版新增双栏核对、合并到新目录和独立文件对话框助手。[验收进度](docs/acceptance/DIALOG_ASSISTANT_AND_COMPARE.md) · [功能清单](ACCEPTANCE.md)。已发布版本的功能以发布说明为准。
+Windows alpha.5 新增双栏核对、合并到新目录和独立文件对话框助手。[验收进度](docs/acceptance/DIALOG_ASSISTANT_AND_COMPARE.md) · [功能清单](ACCEPTANCE.md)。已发布版本的功能以发布说明为准。
 
-[看 15 秒实录](docs/assets/FolioTrail-Assistant-15s.mp4) · 连接「打开」框后，填入剪贴板图片从 4 次点击减到 1 次。最后由你确认打开。
+[看 15 秒实录](docs/assets/FolioTrail-Assistant-15s.mp4?raw=1) · 连接「打开」框后，填入剪贴板图片从 4 次点击减到 1 次。最后由你确认打开。
 
 <div align="center">
 
@@ -65,7 +65,7 @@ Windows 实测中，我们先保存 1,000 帧 SVG 动画的历史，再模拟误
 
 ## 快速开始
 
-在 [Releases](https://github.com/ayanamilmy/foliotrail/releases/tag/v2.0.0-alpha.4) 下载对应 ZIP 和同名 .sha256。先比对摘要，再用临时文件试用。摘要只能验证文件一致性。
+在 [Releases](https://github.com/ayanamilmy/foliotrail/releases/tag/v2.0.0-alpha.5) 下载对应 ZIP 和同名 .sha256。先比对摘要，再用临时文件试用。摘要只能验证文件一致性。
 
 - Windows 11 x64 解压整个 Windows 包，保留两个助手程序，运行 FolioTrail.exe。
 - macOS 14+ 的预编译包面向 Apple Silicon。解压后将 FolioTrail.app 拖到“应用程序”。如系统阻止打开，请核对来源与签名或自行构建。

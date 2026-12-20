@@ -79,7 +79,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG_NAME: ${{ inputs.tag || github.ref_name }}
         run: |
-          (cd release-assets && sha256sum -c *.sha256)
+          cp docs/assets/FolioTrail-Assistant-15s.mp4 docs/demo/FolioTrail-Demo.zip release-assets/
+          (cd release-assets && sha256sum FolioTrail-Demo.zip > FolioTrail-Demo.zip.sha256 && sha256sum -c *.sha256)
           if gh release view "$TAG_NAME" >/dev/null 2>&1; then
             gh release upload "$TAG_NAME" release-assets/* --clobber
           else
