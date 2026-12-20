@@ -24,6 +24,11 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Run full test & torture suite
         run: cargo test --workspace
+      - name: Verify renamed files and unchanged inputs on Windows
+        timeout-minutes: 10
+        run: |
+          cargo build --locked -p core-ops --bin trail
+          python tests/torture/folder_demo.py --test target/debug/trail.exe
       - name: Generate ui-gallery visual regression snapshots
         run: cargo run -p ui-gallery -- --out target/ui-snapshots
       - name: Run isolated window regression
@@ -48,6 +53,7 @@ jobs:
         run: |
           python3 tests/torture/folder_demo.py --create target/folder-sample
           cargo run --locked --quiet -p core-ops --bin trail -- compare "$PWD/target/folder-sample/old" "$PWD/target/folder-sample/backup" > target/report.json
+          python3 tests/torture/folder_demo.py --test target/debug/trail
           node tests/torture/folder_demo.mjs target/folder-sample target/report.json
           python3 tests/torture/folder_demo.py --check-pack docs/demo/FolioTrail-Demo.zip
 

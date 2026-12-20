@@ -27,14 +27,35 @@ def build(root):
     return left, right
 
 
+def snapshot(root):
+    return {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+
 def verify(exe, root):
-    left, right = build(root)
-    report = json.loads(subprocess.check_output([exe, "compare", left, right], timeout=240))
-    counts = Counter(row["category"] for row in report["entries"])
-    assert counts == dict(same_path=600, relocated=380, different=10, missing=10), counts
-    assert sum(p.is_file() for p in right.rglob("*")) == 1000
-    assert not report["shared_targets"]
-    print(counts)
+    sample = root / "核对 sample"
+    sample.mkdir()
+    left, right = build(sample)
+
+    def compare(moved, missing):
+        before = snapshot(sample)
+        report = json.loads(subprocess.check_output([exe, "compare", left, right], timeout=240))
+        assert before == snapshot(sample), "Comparison changed fixture files"
+        counts = Counter(row["category"] for row in report["entries"])
+        assert counts == dict(same_path=600, relocated=moved, different=10, missing=missing), counts
+        assert not report["shared_targets"]
+        print(counts)
+        return next(row for row in report["entries"] if row["path"] == "/report-0991.txt")
+
+    for folder in (left, right):
+        files = snapshot(folder)
+        assert len(files) == 1000 and sum(map(len, files.values())) == 19000
+
+    assert compare(380, 10)["category"] == "missing"
+    restored = right / "rearranged" / "找回 0991.txt"
+    restored.write_bytes((left / "report-0991.txt").read_bytes())
+    match = compare(381, 9)
+    assert match["category"] == "relocated", match
+    assert match["target"] == "/rearranged/找回 0991.txt", match
 
 
 def pack(output):
