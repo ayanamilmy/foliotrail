@@ -12,7 +12,7 @@
 [![Platforms](https://img.shields.io/badge/platform-Windows%2011%20%7C%20macOS%2014%2B-lightgrey)](https://github.com/ayanamilmy/foliotrail/releases)
 [![Stack](https://img.shields.io/badge/built%20with-Rust%20%2B%20Win32%20Direct2D%20%2B%20Swift%20AppKit-orange)](#架构设计)
 
-[下载最新测试版](https://github.com/ayanamilmy/foliotrail/releases) · [English](README.md) · [文件历史指南](docs/FILE_HISTORY.md) · [命令行文档](benchmarks/USAGE.md) · [已知限制与安全边界](docs/LIMITATIONS.md)
+[**在线互动演示**](https://ayanamilmy.github.io/foliotrail/#zh) · [下载最新测试版](https://github.com/ayanamilmy/foliotrail/releases) · [English](README.md) · [文件历史指南](docs/FILE_HISTORY.md) · [命令行文档](benchmarks/USAGE.md) · [已知限制与安全边界](docs/LIMITATIONS.md)
 
 <br />
 
@@ -103,7 +103,7 @@ trail apply merge-plan.json <已审阅计划的SHA256>
 trail verify merge-plan.json
 ```
 
-**不安装软件也能直接体验样本**：下载 [离线样本包 FolioTrail-Demo.zip](docs/demo/FolioTrail-Demo.zip?raw=1) 解压后用浏览器打开 `index.html`，详见 [复现说明](docs/demo/README.md)；完整命令参数见 [benchmarks/USAGE.md](benchmarks/USAGE.md)。
+**免安装直接在浏览器体验 1,000 文件样本（纯本地 SHA-256 计算、零上传）**：打开 [**在线互动演示**](https://ayanamilmy.github.io/foliotrail/#zh) 点击分类查看追踪路径，或直接选择本机两个文件夹做只读核对。需要完全断网复现可下载 [离线样本包 FolioTrail-Demo.zip](docs/demo/FolioTrail-Demo.zip?raw=1)（详见 [复现说明](docs/demo/README.md)）；完整命令参数见 [benchmarks/USAGE.md](benchmarks/USAGE.md)。
 
 ---
 

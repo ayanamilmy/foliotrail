@@ -12,7 +12,7 @@
 [![Platforms](https://img.shields.io/badge/platform-Windows%2011%20%7C%20macOS%2014%2B-lightgrey)](https://github.com/ayanamilmy/foliotrail/releases)
 [![Stack](https://img.shields.io/badge/built%20with-Rust%20%2B%20Win32%20Direct2D%20%2B%20Swift%20AppKit-orange)](#architecture)
 
-[Download Latest Release](https://github.com/ayanamilmy/foliotrail/releases) · [简体中文](README.zh-CN.md) · [File History Guide](docs/FILE_HISTORY.md) · [CLI Reference](benchmarks/USAGE.md) · [Known Limitations](docs/LIMITATIONS.md)
+[**Live Interactive Demo**](https://ayanamilmy.github.io/foliotrail/#en) · [Download Releases](https://github.com/ayanamilmy/foliotrail/releases) · [简体中文](README.zh-CN.md) · [File History Guide](docs/FILE_HISTORY.md) · [CLI Reference](benchmarks/USAGE.md) · [Known Limitations](docs/LIMITATIONS.md)
 
 <br />
 
@@ -103,7 +103,7 @@ trail apply merge-plan.json <REVIEWED_PLAN_SHA256>
 trail verify merge-plan.json
 ```
 
-**Try the 1,000-file sample offline without installing the app:** download [FolioTrail-Demo.zip](docs/demo/FolioTrail-Demo.zip?raw=1), open `index.html` in a desktop browser, or follow the [reproduction guide](docs/demo/README.md). Full CLI options live in [benchmarks/USAGE.md](benchmarks/USAGE.md).
+**Try the 1,000-file sample right in your browser (zero install, zero uploads):** launch the [**Live Interactive Demo**](https://ayanamilmy.github.io/foliotrail/#en) to inspect categories or test your own two local folders client-side via Web Crypto SHA-256. Prefer an offline archive? Download [FolioTrail-Demo.zip](docs/demo/FolioTrail-Demo.zip?raw=1) or see the [reproduction guide](docs/demo/README.md). Full CLI options live in [benchmarks/USAGE.md](benchmarks/USAGE.md).
 
 ---
 
