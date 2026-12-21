@@ -88,4 +88,4 @@ In **Plans** mode, select any node that is not the current tip, then choose **�
 
 ## Verification
 
-See [ACCEPTANCE.md](../ACCEPTANCE.md) for the exact commands, test counts, gallery scenes and the real Win32 smoke flow (preview-only → impact dialog → restore → undo). The gallery fixtures are deterministic synthetic data; the real-window test runs against an isolated temporary folder and profile.
+See [docs/dev/ACCEPTANCE.md](dev/ACCEPTANCE.md) for the exact commands, test counts, gallery scenes and the real Win32 smoke flow (preview-only → impact dialog → restore → undo). The gallery fixtures are deterministic synthetic data; the real-window test runs against an isolated temporary folder and profile.

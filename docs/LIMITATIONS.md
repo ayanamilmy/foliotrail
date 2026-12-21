@@ -44,7 +44,7 @@ See [docs/FILE_HISTORY.md](FILE_HISTORY.md) for full safety guarantees and stora
 - **Content match ≠ independent backup**: Comparing by content verifies byte equivalence, not physical media independence (identical files can still reside on the same drive or share hard links). Never treat a comparison report as permission to erase originals.
 - **Archives**: Archive views (`ZIP`, `TAR`, `TGZ`, plus `7z` and `ISO` via `bsdtar`) are read-only with selected text previews. Extraction stops if a target file already exists and may leave partial results. `RAR` depends on the system reader and remains unverified.
 - **Git integration**: The native ignore matcher supports a subset of `.gitignore` syntax. Always review staged files before committing.
-- **Benchmarks**: Measurements in [benchmarks/RESULTS.md](../benchmarks/RESULTS.md) and [ACCEPTANCE.md](../ACCEPTANCE.md) reflect specific local hardware and test fixtures and do not guarantee identical UI latency on all machines.
+- **Benchmarks**: Measurements in [benchmarks/RESULTS.md](../benchmarks/RESULTS.md) and [docs/dev/ACCEPTANCE.md](dev/ACCEPTANCE.md) reflect specific local hardware and test fixtures and do not guarantee identical UI latency on all machines.
 
 ---
 

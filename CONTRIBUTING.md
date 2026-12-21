@@ -2,7 +2,7 @@
 
 You can help without building the desktop app. 中文或英文均可。
 
-1. Try the [offline sample](docs/demo/README.md). Copy `old/report-0991.txt` into `backup` as `found.txt`. Reselect both folders and compare. Expect 381 relocated and 9 missing.
+1. Try the [live interactive demo](https://ayanamilmy.github.io/foliotrail/) or the [offline sample](docs/demo/README.md). Copy `old/report-0991.txt` into `backup` as `found.txt`. Reselect both folders and compare. Expect 381 relocated and 9 missing.
 2. For Windows testing, pick one [roadmap case](ROADMAP.md). Search [existing reports](https://github.com/ayanamilmy/foliotrail/issues) before adding a [compatibility result](https://github.com/ayanamilmy/foliotrail/issues/new?template=field_test.md). Use synthetic data. [Report vulnerabilities privately](SECURITY.md).
 3. For code changes, branch from `v2-rust`, include a minimal regression test and describe the platforms actually tested in your PR. Separate UI, filesystem and platform changes when possible.
 
@@ -19,7 +19,7 @@ python3 tests/torture/folder_demo.py --check-pack docs/demo/FolioTrail-Demo.zip
 
 ## Architecture Rules (Read First)
 
-Before opening a PR, please skim [AGENTS.md](AGENTS.md), [DESIGN_SYSTEM.md](DESIGN_SYSTEM.md), and [PARITY_MATRIX.md](PARITY_MATRIX.md):
+Before opening a PR, please skim [docs/dev/DESIGN_SYSTEM.md](docs/dev/DESIGN_SYSTEM.md), [docs/dev/PARITY_MATRIX.md](docs/dev/PARITY_MATRIX.md), and the [engineering guide](docs/dev/AGENTS.md):
 
 1. **Zero `unsafe` in Core**: All `core-*` and `ui-tokens` crates enforce `#![forbid(unsafe_code)]`.
 2. **Zero Panics on User/FS Data**: Workspace clippy denies `.unwrap()`, `.expect()`, `panic!()`, `dbg!`, and `println!`.

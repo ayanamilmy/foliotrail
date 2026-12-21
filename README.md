@@ -223,7 +223,7 @@ cargo build --locked --release -p core-ops --bin trail
 
 - **Safety & Scope**: [Known Limitations](docs/LIMITATIONS.md) · [Security Policy](SECURITY.md)
 - **Deep Dives**: [File History Guide](docs/FILE_HISTORY.md) · [History Design Note](docs/HISTORY_DESIGN.md) · [CLI Usage](benchmarks/USAGE.md)
-- **Engineering & Testing**: [Testing Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md) · [Benchmarks](benchmarks/RESULTS.md) · [Acceptance Log](ACCEPTANCE.md) · [Design System](DESIGN_SYSTEM.md) · [Parity Targets](PARITY_MATRIX.md)
+- **Engineering & Testing**: [Testing Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md) · [Benchmarks](benchmarks/RESULTS.md) · [Acceptance Log](docs/dev/ACCEPTANCE.md) · [Design System](docs/dev/DESIGN_SYSTEM.md) · [Parity Targets](docs/dev/PARITY_MATRIX.md)
 - **Get Involved**: Found a bug or want to test on your machine? Check [CONTRIBUTING.md](CONTRIBUTING.md) or [open a field-test report](https://github.com/ayanamilmy/foliotrail/issues/new?template=field_test.md).
 
 ## License

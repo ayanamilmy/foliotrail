@@ -223,7 +223,7 @@ cargo build --locked --release -p core-ops --bin trail
 
 - **安全与边界**：[已知限制与安全边界](docs/LIMITATIONS.md) · [私密报告安全漏洞](SECURITY.md)
 - **功能文档**：[文件历史指南](docs/FILE_HISTORY.md) · [历史架构设计](docs/HISTORY_DESIGN.md) · [命令行文档](benchmarks/USAGE.md)
-- **工程与路线**：[测试路线图](ROADMAP.md) · [版本记录](CHANGELOG.md) · [基准实测](benchmarks/RESULTS.md) · [验收记录](ACCEPTANCE.md) · [设计规范](DESIGN_SYSTEM.md) · [对齐目标](PARITY_MATRIX.md)
+- **工程与路线**：[测试路线图](ROADMAP.md) · [版本记录](CHANGELOG.md) · [基准实测](benchmarks/RESULTS.md) · [验收记录](docs/dev/ACCEPTANCE.md) · [设计规范](docs/dev/DESIGN_SYSTEM.md) · [对齐目标](docs/dev/PARITY_MATRIX.md)
 - **反馈与共建**：欢迎查看 [CONTRIBUTING.md](CONTRIBUTING.md) 或提交 [实机测试反馈](https://github.com/ayanamilmy/foliotrail/issues/new?template=field_test.md)。
 
 ## 开源协议

@@ -11,4 +11,4 @@ These are investigation priorities for the alpha. Dates depend on reproducible r
 
 [Share a result](https://github.com/ayanamilmy/foliotrail/issues/new?template=field_test.md) if it adds a new environment or reproduction. Add to an existing thread when possible. 中文反馈欢迎附系统版本、应用名称和复现步骤。请勿上传私人文件。
 
-See [tested behavior](ACCEPTANCE.md) and [release history](CHANGELOG.md). The [parity matrix](PARITY_MATRIX.md) describes longer-term goals.
+See [tested behavior](docs/dev/ACCEPTANCE.md) and [release history](CHANGELOG.md). The [parity matrix](docs/dev/PARITY_MATRIX.md) describes longer-term goals.
