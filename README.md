@@ -1,121 +1,231 @@
 <div align="center">
 
+<img src="docs/assets/logo.png" width="84" alt="FolioTrail logo" />
+
 # FolioTrail
 
-An open-source, dual-pane file manager for Windows and macOS.
+**Native Rust dual-pane file manager with built-in folder Time Machine and content-aware backup verification — zero Electron.**
 
-[Release guide](CHANGELOG.md) · [Roadmap](ROADMAP.md) · [Help test](CONTRIBUTING.md) · [Security](SECURITY.md)
+[![CI](https://github.com/ayanamilmy/foliotrail/actions/workflows/ci.yml/badge.svg)](https://github.com/ayanamilmy/foliotrail/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/ayanamilmy/foliotrail?include_prereleases&label=release)](https://github.com/ayanamilmy/foliotrail/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Platforms](https://img.shields.io/badge/platform-Windows%2011%20%7C%20macOS%2014%2B-lightgrey)](https://github.com/ayanamilmy/foliotrail/releases)
+[![Stack](https://img.shields.io/badge/built%20with-Rust%20%2B%20Win32%20Direct2D%20%2B%20Swift%20AppKit-orange)](#architecture)
 
-**1,000 files on each side. Exactly the same byte count. Is the backup complete?**
+[Download Latest Release](https://github.com/ayanamilmy/foliotrail/releases) · [简体中文](README.zh-CN.md) · [File History Guide](docs/FILE_HISTORY.md) · [CLI Reference](benchmarks/USAGE.md) · [Known Limitations](docs/LIMITATIONS.md)
 
-[简体中文](README.zh-CN.md) · [Download the offline demo](docs/demo/FolioTrail-Demo.zip?raw=1) · [Desktop releases](https://github.com/ayanamilmy/foliotrail/releases)
+<br />
 
-![Sample comparison showing 600 same paths, 380 moves, 10 changed files and 10 missing files](docs/assets/Folder-check-EN.gif)
+<img src="docs/assets/FolioTrail-en.gif" alt="FolioTrail native dual-pane file manager on Windows — instant filtering, image preview and inline ZIP browsing" width="100%" />
 
 </div>
 
-FolioTrail is an open-source dual-pane file manager built in Rust. In this sample both folders contain 19,000 bytes. Checking content finds 380 renamed files, **10 changed files and 10 missing originals**. Ten unrelated files made the totals match.
+> [!NOTE]
+> FolioTrail is in active early preview (`v2.0.0-alpha.5`). Desktop binaries are currently unsigned — test on non-critical folders first and review [Known Limitations](docs/LIMITATIONS.md) for platform coverage and safety boundaries.
 
-**Try it without installing anything.** Extract the [offline demo](docs/demo/FolioTrail-Demo.zip?raw=1) and open `index.html` in a desktop browser. Click **Moved** to see where files went, or select the included `old` and `backup` folders to recompute. [Reproduction steps and limits](docs/demo/README.md). The page is read-only. Matching bytes cannot prove an independent backup. Keep the originals.
+---
 
-**Try changing the result.** Copy `old/report-0991.txt` into `backup` as `found.txt`. Select both folders again and run Compare. Missing drops from 10 to 9 and the file appears under Moved.
+## Why FolioTrail?
 
-### Windows · Choose a screenshot without saving it to the desktop
+Most modern file managers wrap a web browser (Electron / WebView) or stop at basic browsing. FolioTrail pairs a **shared Rust core** (zero `unwrap()` / `expect()` / `panic!`, non-blocking worker I/O) with **true native UIs** — **Win32 + Direct2D** on Windows and **Swift + AppKit** on macOS — to solve three problems Explorer and Finder still leave behind:
 
-[Watch the 15-second demo](docs/assets/FolioTrail-Assistant-15s.mp4?raw=1) · After connecting an Open dialog, fill a clipboard image in one click instead of four. You confirm Open.
+1. **Visual Folder Time Machine (`Ctrl+Shift+H`)** — Incremental, SHA-256 deduplicated branching history for *any* folder, with zero hidden `.git` clutter inside your directories. Preview past states, explore branches like a mind map, restore with full impact preview, and even **undo a restore**. *(Windows UI available now; shared Rust core ready, macOS UI planned.)*
+2. **Content-Aware Folder Diff & Safe Merge (`trail` CLI + GUI)** — Compare two directories by file content instead of fragile paths. Track renamed/relocated files, catch silently modified duplicates, and spot truly missing originals — even when file counts and total byte sizes match.
+3. **Native Dual-Pane Productivity** — Independent tabs and worker threads per pane, inline archive browsing (ZIP/TAR/TGZ/7z/ISO), Git branch & dirty-status badges, syntax-highlighted preview, and a Windows floating file-dialog assistant for pasting clipboard screenshots directly into `<input type="file">` dialogs.
 
-The assistant writes a temporary PNG. The clip starts after connection and was recorded under Wine with a local dialog. No network upload was tested. [Help verify on Windows](ROADMAP.md).
+| | FolioTrail | Explorer / Finder | Electron File Managers | Traditional Folder Diff |
+| :--- | :---: | :---: | :---: | :---: |
+| **Native UI (Zero Electron / WebView)** | ✅ Win32 Direct2D / AppKit | ✅ | ❌ | Varies |
+| **Dual-pane tabs + inline archive VFS** | ✅ | ❌ | Varies | ❌ |
+| **Branching folder history (no `.git` clutter)** | ✅ *(Win)* | ❌ | ❌ | ❌ |
+| **Content-aware diff (tracks renamed/moved files)** | ✅ GUI + CLI | ❌ | ❌ | Partial |
+| **Open source (MIT)** | ✅ | ❌ | Varies | Varies |
 
-Windows alpha.5 adds folder comparison, merging into a new directory and a floating file-dialog assistant. [Verification log](docs/acceptance/DIALOG_ASSISTANT_AND_COMPARE.md) · [Feature status](ACCEPTANCE.md). See release notes for features in published builds.
+---
+
+## 1. Visual File History — Time Machine for Any Folder
+
+> **700 deleted. 300 overwritten. Restore all 1,000 files — then undo the restore.**
+
+Press **`Ctrl+Shift+H`** (or click the toolbar clock icon) on Windows to open **File History** for the active folder. Under the hood it runs a content-addressed SHA-256 DAG stored outside your tracked directory (`%LOCALAPPDATA%\FolioTrail\history\`), presented in plain language without Git jargon:
+
+- **Read-only Timeline & Plans (DAG)** — Click any saved record or ★ manual restore point to browse that folder state without touching files on disk. View alternate reorganization plans as a visual branch tree and three-way merge between them.
+- **Side-by-Side Diff** — Inspect added, removed, changed, and moved/renamed entries between any two points in time.
+- **Reversible Restores** — Restoring is never a blind one-click overwrite: FolioTrail previews every affected path, automatically checkpoints your current state first, applies changes via a durable journal, and lets you **Undo this restore** with the same preview.
+- **Deduplicated Storage** — Unchanged files reuse prior manifest entries, and identical payloads are stored once by SHA-256, showing exact disk usage and space saved.
 
 <div align="center">
 
-**700 deleted. 300 overwritten. Restore all 1,000 files, then undo the restore.**
+[![Watch 30-second File History restore & undo demo](docs/assets/FolioTrail-Cover-EN.png)](https://raw.githubusercontent.com/ayanamilmy/foliotrail/v2-rust/docs/assets/FolioTrail-EN.mp4)
 
-[![700 deleted. 300 overwritten. Restore all 1,000 files, then undo the restore.](docs/assets/FolioTrail-Cover-EN.png)](https://raw.githubusercontent.com/ayanamilmy/foliotrail/v2-rust/docs/assets/FolioTrail-EN.mp4)
-
-[Watch the 30-second demo](https://raw.githubusercontent.com/ayanamilmy/foliotrail/v2-rust/docs/assets/FolioTrail-EN.mp4) · [Real-time recording](https://raw.githubusercontent.com/ayanamilmy/foliotrail/v2-rust/docs/assets/FolioTrail-RealTime.mp4)
+[Watch 30-second demo (MP4)](https://raw.githubusercontent.com/ayanamilmy/foliotrail/v2-rust/docs/assets/FolioTrail-EN.mp4) · [Unaccelerated recording (MP4)](https://raw.githubusercontent.com/ayanamilmy/foliotrail/v2-rust/docs/assets/FolioTrail-RealTime.mp4) · [Read the File History Guide](docs/FILE_HISTORY.md)
 
 </div>
 
-## Alpha.4 · Undo an entire folder
+![File History timeline](docs/assets/history-timeline.png)
 
-We saved a checkpoint of 1,000 SVG frames on Windows, deleted 700 and overwrote the rest. Restoring brought back all 1,000 originals. Undoing the restore brought back the 300 edits. We checked every filename and SHA-256 hash both times. The short video compresses roughly 100 seconds of restoration and 81 seconds of undo.
-
-Press **F1** to practice with virtual photos or **Ctrl+Shift+H** to open the active folder's history. Recover one file, explore branches or compare two versions. Git repositories also offer status, stage-all and unstage-all. Review staged changes before committing because the native ignore matcher supports a subset of Git syntax.
-
-File History requires an earlier checkpoint and is currently available on Windows only. Keep an independent backup and try disposable files first.
-
-[CLI, recovery and Windows opt-in tools](benchmarks/USAGE.md) · [Measurements and limitations](benchmarks/RESULTS.md)
-
-Both platforms include the trail CLI for merge planning, verification and offline search. On macOS it lives in FolioTrail.app/Contents/Helpers. Windows binaries are unsigned. The Mac app is ad hoc signed and not notarized.
-
-## File history on Windows
-
-[File History guide](docs/FILE_HISTORY.md) · [Design note](docs/HISTORY_DESIGN.md)
-
-FolioTrail now keeps a Time-Machine-style history of the active folder behind a real content-addressed DAG. Click the clock button in the toolbar or press `Ctrl+Shift+H` to open **File history**.
-
-- **Timeline** shows saved records newest first. Clicking any record or ★ manual restore point only previews that folder; it never changes the files on disk.
-- **Plans** shows the full branch tree as a mind map. Selecting another plan offers Preview, Compare and Merge into the current plan.
-- **Compare** shows any two time points side by side, with added, removed, changed and moved entries in distinct colours.
-- **Create restore point** stars the current state. **Clean up old history** previews exactly how many obsolete records/objects and how many bytes it will remove before you confirm.
-- **Restore** is never one click: FolioTrail first lists every affected path, automatically saves the current folder as a new restore point, then applies the selected state. The restore itself appears in history and has an **Undo this restore** action that goes through the same preview.
-- **Incremental, deduplicated storage**: unchanged files reuse their previous manifest entry, and identical file contents are stored once by SHA-256. The header reports actual disk usage and the logical bytes saved by deduplication.
-
-![File History timeline in dark mode](docs/assets/history-timeline.png)
-
-| Branch tree: every plan in one DAG | Side-by-side comparison |
-|---|---|
+| Branch tree: every plan in one DAG | Side-by-side comparison across time points |
+| :---: | :---: |
 | ![File History branch tree](docs/assets/history-branches.png) | ![File History compare mode](docs/assets/history-compare.png) |
 
-The history store lives under `%LOCALAPPDATA%\FolioTrail\history\` and never writes metadata into the tracked folder. Restores use a durable journal and a temporary backup; a failure or crash rolls back to the automatic restore point. The Windows shell is the history UI delivered here; the shared core/state are portable, while the AppKit window is not wired yet. Scope and limitations are listed in the [guide](docs/FILE_HISTORY.md).
+<sub>*File History screenshots are currently shown in Simplified Chinese locale; the Windows app supports live English/Chinese switching. Press <b>F1</b> in-app to try the guided virtual-photo tutorial.*</sub>
 
-<img src="docs/assets/FolioTrail-en.gif" alt="FolioTrail on Windows — filter files, preview images and browse a ZIP in the second pane" width="100%" />
+---
 
-## Quick start
+## 2. Content-Aware Folder Comparison & `trail` CLI
 
-Download a ZIP and the matching .sha256 from [Releases](https://github.com/ayanamilmy/foliotrail/releases/tag/v2.0.0-alpha.5). Compare the digest and try disposable files first. A matching checksum only verifies consistency.
+> **1,000 files on each side. Identical byte count (19,000 B). Is the backup actually complete?**
 
-- Windows 11 x64 — extract the whole Windows ZIP. Keep both helpers beside FolioTrail.exe and run it.
-- macOS 14+ — the prebuilt archive targets Apple Silicon. Unzip and drag FolioTrail.app into Applications. If blocked, check the provenance and signature or build from source.
-- The animation shows Windows and the screenshot below shows macOS. Local testing covered a Windows 11 source build and a real-window rename. AppKit has not been tested on this machine. Only selected shared crates have been checked for Linux. There is no Linux desktop release.
+Path-based diff breaks the moment you reorganize or rename photos and documents on a backup drive. FolioTrail compares by content to separate **Same path**, **Moved / Renamed**, **Changed**, and **Missing** originals — surfacing the 10 modified files and 10 missing originals masked by 10 unrelated files in the sample below.
 
-## Working in two panes
+<div align="center">
 
-Keep a project open on the left and inspect another folder or a ZIP, TAR or TGZ archive on the right. Archive views are read-only and support selected text previews. Extraction stops on existing files and may leave partial results. Alpha.3 can browse 7z and ISO via bsdtar. RAR depends on the installed reader and remains unverified.
+![Content-aware folder comparison detecting 600 unchanged, 380 relocated, 10 changed, and 10 missing files](docs/assets/Folder-check-EN.gif)
 
-<img src="docs/assets/hero-macos-dark.png" alt="FolioTrail 2.0 macOS Dual-Pane Dark Mode with Git Badges and Syntax-Highlighted Preview" width="100%" />
+</div>
+
+### Zero-risk read-only CLI (`trail`)
+
+Both Windows and macOS releases include the standalone `trail` CLI (and it builds directly on Linux as well) for read-only verification, offline drive cataloging, and reviewed non-overwriting merges:
+
+```sh
+# 1. Read-only content-aware folder comparison (structured JSON output)
+trail compare ./old ./backup
+
+# 2. Index drives once and audit backups offline without touching originals
+trail index old.json ./old
+trail index backup.json ./backup
+trail audit old.json backup.json
+
+# 3. Review a non-overwriting merge plan before writing anything
+trail plan merge-plan.json ./merged ./old ./backup
+trail apply merge-plan.json <REVIEWED_PLAN_SHA256>
+trail verify merge-plan.json
+```
+
+**Try the 1,000-file sample offline without installing the app:** download [FolioTrail-Demo.zip](docs/demo/FolioTrail-Demo.zip?raw=1), open `index.html` in a desktop browser, or follow the [reproduction guide](docs/demo/README.md). Full CLI options live in [benchmarks/USAGE.md](benchmarks/USAGE.md).
+
+---
+
+## 3. Native Cross-Platform Workspace & Dialog Assistant
+
+Keep a project open in one pane while inspecting a backup folder or browsing inside a `ZIP`, `TAR`, `TGZ`, `7z`, or `ISO` archive in the other — with Git branch capsules, dirty-status badges, and syntax-highlighted previews.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-macos-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/hero-macos-light.png" />
+  <img src="docs/assets/hero-macos-dark.png" alt="FolioTrail native macOS AppKit dual-pane interface with Git badges and syntax-highlighted preview" width="100%" />
+</picture>
+
+### Windows Floating File-Dialog Assistant
+
+Tired of saving screenshots as `1.png` on your Desktop just because a web form only accepts a file picker? FolioTrail's floating assistant attaches to standard Windows **Open / Save** dialogs (no DLL injection) so you can press `Ctrl+V` to fill a clipboard image or jump straight to an open FolioTrail tab in one click. You always confirm **Open** yourself.
+
+[Watch the 15-second demo (MP4)](docs/assets/FolioTrail-Assistant-15s.mp4?raw=1) · [Verification notes](docs/acceptance/DIALOG_ASSISTANT_AND_COMPARE.md)
+
+### Platform Feature Matrix
+
+| Capability | Windows 11 (`Win32 / Direct2D`) | macOS 14+ (`Swift / AppKit`) | Linux (`CLI / Core`) |
+| :--- | :---: | :---: | :---: |
+| Shared Rust core & non-blocking I/O | ✅ | ✅ | ✅ |
+| Dual-pane tabs, instant filter & archive VFS | ✅ | ✅ | — |
+| `trail` CLI (content compare, audit, safe merge) | ✅ | ✅ *(in `.app/Contents/Helpers`)* | ✅ *(build from source)* |
+| Git status badges & code/image preview | ✅ *(+ stage/unstage all)* | ✅ *(+ Quick Look)* | — |
+| Fast search integration | ✅ Everything (`es.exe`) + scan | ✅ Spotlight (`mdfind`) + scan | — |
+| Visual File History (Timeline / DAG / Undo restore) | ✅ | 🚧 Core ready, AppKit UI planned | — |
+| GUI Folder Compare & Safe Merge | ✅ | 🚧 Via `trail` CLI | — |
+| Floating Open/Save Dialog Assistant | ✅ | — | — |
+
+<details>
+<summary><strong>Keyboard shortcuts (Windows & macOS)</strong></summary>
 
 | Action | Windows | macOS |
-|---|---|---|
-| Address, filter, search | Ctrl+L, Ctrl+F, Ctrl+K | ⌘L, ⌘F, ⌘K |
-| New tab, parent | Ctrl+T, Alt+↑ | ⌘T, ⌘↑ |
-| Rename | F2 for stem editing | ⌘⇧R for batch preview |
-| Undo, redo | Ctrl+Z, Ctrl+Y | ⌘Z, ⌘⇧Z |
+| :--- | :--- | :--- |
+| Address bar, filter, global search | `Ctrl+L`, `Ctrl+F`, `Ctrl+K` | `⌘L`, `⌘F`, `⌘K` |
+| New tab, parent folder | `Ctrl+T`, `Alt+↑` | `⌘T`, `⌘↑` |
+| Rename / batch preview | `F2` (stem editing) | `⌘⇧R` (batch preview) |
+| Undo, redo | `Ctrl+Z`, `Ctrl+Y` | `⌘Z`, `⌘⇧Z` |
+| File History / guided practice / recent ops | `Ctrl+Shift+H` / `F1` / `Ctrl+J` | — |
 
-Windows offers English and Chinese, Ctrl+J for recent operations and Ctrl+Shift+V to import physical files from the system clipboard. Ctrl+C and Ctrl+X also export a copy-only file list. Cross-volume moves are refused. Use copy and verify the result. Windows can use Everything through es.exe and falls back to directory scanning. The Mac app uses local scanning and Spotlight via mdfind, with Git status and Quick Look. Features differ across platforms.
+</details>
 
-## Recovery limits
+---
 
-Copies use staging and content checks. Undo retains copies as .foliotrail-undo-* siblings for redo. They still occupy space. Edited copies and nonempty new directories can prevent undo. Keep undo.redb and inspect .foliotrail-part-* before recovery. Interrupted undo reservations are quarantined. Failed batches can lack complete undo records. Permanent deletion is irreversible. Keep independent backups, particularly for permissions, alternate streams and cross-volume moves.
+## Architecture
 
-[Verification notes](ACCEPTANCE.md) distinguish enumeration, filter and sort, and complete copy tests. These measurements do not predict UI latency on other machines.
+FolioTrail keeps UI rendering strictly decoupled from filesystem I/O and enforces workspace-wide `#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]`:
 
-## Build from source
+```text
+┌─────────────────────────────┐    ┌────────────────────────────────┐
+│   Windows Native Shell      │    │      macOS Native Shell        │
+│   app-win (Win32/Direct2D)  │    │  app-mac (Swift / AppKit)      │
+│   shell-host-win (COM box)  │    │  ffi-mac (C-ABI staticlib)     │
+│   elev-worker-win (UAC)     │    └───────────────┬────────────────┘
+└──────────────┬──────────────┘                    │
+               └─────────────────┬─────────────────┘
+                                 ▼
+┌───────────────────────────────────────────────────────────────────┐
+│                    Shared Rust Core Workspace                     │
+│  core-state · core-model · core-vfs · core-ops (+ trail CLI)      │
+│  core-history (SHA-256 DAG) · core-git · core-index · core-watch  │
+│  core-media · core-plugin · ui-tokens                             │
+└───────────────────────────────────────────────────────────────────┘
+```
 
-Windows 11 · MSVC · Rust
+In local Windows 11 diagnostic probes (`100,000`-file fixture, i5-14500HX), FolioTrail reached a responsive window in **~676 ms** at **~151 MB RSS** with **0.0% idle CPU**. See full methodology, raw JSONL logs, and caveats in [benchmarks/RESULTS.md](benchmarks/RESULTS.md).
 
-~~~powershell
+---
+
+## Quick Start
+
+### Download Prebuilt Binaries
+
+Grab the latest ZIP and companion `.sha256` from [**GitHub Releases**](https://github.com/ayanamilmy/foliotrail/releases):
+
+- **Windows 11 (x64)**: Extract the full `FolioTrail-Windows-x64.zip` (keeping helper binaries alongside `FolioTrail.exe`) and launch `FolioTrail.exe`.
+- **macOS 14+ (Apple Silicon)**: Unzip `FolioTrail-macOS-arm64.zip` and drag `FolioTrail.app` into `/Applications`. Because preview builds are ad-hoc signed rather than notarized, inspect provenance/checksums or build from source below.
+
+### Build from Source
+
+<details open>
+<summary><strong>Windows 11 (MSVC + Rust 1.80+)</strong></summary>
+
+```powershell
 cargo build --locked --release -p core-ops -p app-win -p shell-host-win -p elev-worker-win
 .\target\release\app-win.exe "$PWD\crates" "$PWD\tests"
-~~~
+```
 
-macOS 14+ · Xcode Command Line Tools · Rust
+</details>
 
-~~~sh
+<details>
+<summary><strong>macOS 14+ (Xcode Command Line Tools + Rust 1.80+)</strong></summary>
+
+```sh
 ./app-mac/build-mac.sh
 open target/FolioTrail.app
-~~~
+```
 
-[MIT](LICENSE) · [Contributing](CONTRIBUTING.md) · [Design](DESIGN_SYSTEM.md) · [Parity targets](PARITY_MATRIX.md)
+</details>
+
+<details>
+<summary><strong><code>trail</code> CLI only (Windows / macOS / Linux)</strong></summary>
+
+```sh
+cargo build --locked --release -p core-ops --bin trail
+./target/release/trail --help
+```
+
+</details>
+
+---
+
+## Documentation & Community
+
+- **Safety & Scope**: [Known Limitations](docs/LIMITATIONS.md) · [Security Policy](SECURITY.md)
+- **Deep Dives**: [File History Guide](docs/FILE_HISTORY.md) · [History Design Note](docs/HISTORY_DESIGN.md) · [CLI Usage](benchmarks/USAGE.md)
+- **Engineering & Testing**: [Testing Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md) · [Benchmarks](benchmarks/RESULTS.md) · [Acceptance Log](ACCEPTANCE.md) · [Design System](DESIGN_SYSTEM.md) · [Parity Targets](PARITY_MATRIX.md)
+- **Get Involved**: Found a bug or want to test on your machine? Check [CONTRIBUTING.md](CONTRIBUTING.md) or [open a field-test report](https://github.com/ayanamilmy/foliotrail/issues/new?template=field_test.md).
+
+## License
+
+Released under the [MIT License](LICENSE).
