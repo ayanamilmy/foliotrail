@@ -16,6 +16,10 @@ Ships as a native Rust dual-pane file manager (Windows & macOS, zero Electron) a
 
 [**Try the Interactive Demo (Browser, Zero Uploads)**](https://ayanamilmy.github.io/foliotrail/#en) · [Download Desktop Preview](https://github.com/ayanamilmy/foliotrail/releases) · [简体中文](README.zh-CN.md) · [File History Guide](docs/FILE_HISTORY.md) · [Known Limitations](docs/LIMITATIONS.md)
 
+<p>
+  <code>brew install --cask ayanamilmy/tap/foliotrail</code> &nbsp;·&nbsp; <code>scoop bucket add foliotrail https://github.com/ayanamilmy/scoop-bucket &amp;&amp; scoop install foliotrail</code>
+</p>
+
 <br />
 
 ![Content-aware folder comparison detecting 600 unchanged, 380 relocated, 10 modified, and 10 missing files](docs/assets/Folder-check-EN.gif)
@@ -158,9 +162,24 @@ In local Windows 11 diagnostic probes (`100,000`-file fixture, i5-14500HX), Foli
 
 ## Quick Start
 
-### Download Prebuilt Binaries
+### Install via Package Manager (Desktop App + `trail` CLI)
 
-Grab the latest ZIP and companion `.sha256` from [**GitHub Releases**](https://github.com/ayanamilmy/foliotrail/releases):
+**macOS 14+ (Apple Silicon — Homebrew):**
+
+```sh
+brew install --cask ayanamilmy/tap/foliotrail
+```
+
+**Windows 11 (x64 — Scoop):**
+
+```powershell
+scoop bucket add foliotrail https://github.com/ayanamilmy/scoop-bucket
+scoop install foliotrail
+```
+
+### Download Prebuilt ZIPs
+
+Or grab the latest ZIP and companion `.sha256` directly from [**GitHub Releases**](https://github.com/ayanamilmy/foliotrail/releases):
 
 - **Windows 11 (x64)**: Extract the full `FolioTrail-Windows-x64.zip` (keeping helper binaries alongside `FolioTrail.exe`) and launch `FolioTrail.exe`.
 - **macOS 14+ (Apple Silicon)**: Unzip `FolioTrail-macOS-arm64.zip` and drag `FolioTrail.app` into `/Applications`. Because preview builds are ad-hoc signed rather than notarized, inspect provenance/checksums or build from source below.

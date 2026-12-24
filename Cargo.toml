@@ -26,6 +26,11 @@ version = "2.0.0-alpha.5"
 edition = "2021"
 license = "MIT"
 rust-version = "1.80"
+repository = "https://github.com/ayanamilmy/foliotrail"
+homepage = "https://ayanamilmy.github.io/foliotrail/"
+description = "Native Rust dual-pane file manager with content-aware backup verification and visual folder Time Machine"
+keywords = ["file-manager", "backup", "diff", "rust", "cli"]
+categories = ["filesystem", "command-line-utilities"]
 
 [workspace.lints.rust]
 missing_debug_implementations = "warn"

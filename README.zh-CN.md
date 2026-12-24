@@ -16,6 +16,10 @@
 
 [**在线互动体验（纯本地浏览器，零上传）**](https://ayanamilmy.github.io/foliotrail/#zh) · [下载桌面测试版](https://github.com/ayanamilmy/foliotrail/releases) · [English](README.md) · [文件历史指南](docs/FILE_HISTORY.md) · [已知限制与安全边界](docs/LIMITATIONS.md)
 
+<p>
+  <code>brew install --cask ayanamilmy/tap/foliotrail</code> &nbsp;·&nbsp; <code>scoop bucket add foliotrail https://github.com/ayanamilmy/scoop-bucket &amp;&amp; scoop install foliotrail</code>
+</p>
+
 <br />
 
 ![按内容核对动画：600 个原位相同、380 个改名或移位、10 个内容不同、10 个原件未找到](docs/assets/Folder-check-ZH.gif)
@@ -158,9 +162,24 @@ UI 渲染与文件 I/O 严格隔离，核心 Crate 强制 `#![forbid(unsafe_code
 
 ## 快速开始
 
-### 下载预编译包
+### 一行命令安装（同时装好桌面端 + `trail` 命令行）
 
-前往 [**GitHub Releases**](https://github.com/ayanamilmy/foliotrail/releases) 下载对应压缩包及同名 `.sha256` 校验文件：
+**macOS 14+（Apple Silicon · Homebrew）：**
+
+```sh
+brew install --cask ayanamilmy/tap/foliotrail
+```
+
+**Windows 11（x64 · Scoop）：**
+
+```powershell
+scoop bucket add foliotrail https://github.com/ayanamilmy/scoop-bucket
+scoop install foliotrail
+```
+
+### 手动下载预编译压缩包
+
+也可前往 [**GitHub Releases**](https://github.com/ayanamilmy/foliotrail/releases) 下载对应压缩包及同名 `.sha256` 校验文件：
 
 - **Windows 11 (x64)**：解压完整的 `FolioTrail-Windows-x64.zip`（保持两个辅助程序与 `FolioTrail.exe` 同目录），运行 `FolioTrail.exe`。
 - **macOS 14+ (Apple Silicon)**：解压 `FolioTrail-macOS-arm64.zip` 并将 `FolioTrail.app` 拖入「应用程序」。测试版采用临时签名、未经 Apple 公证，如遇系统提示请核对校验和或自行构建。
